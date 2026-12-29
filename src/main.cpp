@@ -20,6 +20,7 @@ int main(int argc, char** argv) {
     bool factory_reset = false;
     bool test_dpi_onboard = false;
     bool test_macro_hw = false;
+    bool start_minimized = false;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--probe") {
             probe_only = true;
@@ -37,6 +38,8 @@ int main(int argc, char** argv) {
             test_dpi_onboard = true;
         } else if (std::string(argv[i]) == "--test-macro-hw") {
             test_macro_hw = true;
+        } else if (std::string(argv[i]) == "--minimized") {
+            start_minimized = true;
         }
     }
 
@@ -295,7 +298,7 @@ int main(int argc, char** argv) {
     server.start(37420);
 
     om::VulkanGui gui(mouse, pm, tray, ov_cfg);
-    int rc = gui.run();
+    int rc = gui.run(start_minimized);
 
     server.stop();
     tray.shutdown();

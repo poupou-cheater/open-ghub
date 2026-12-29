@@ -1,6 +1,7 @@
 #pragma once
 #include "features/profile_manager.hpp"
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <windows.h>
 #include <shellapi.h>
@@ -12,6 +13,7 @@ public:
     ~OverlayTray();
 
     bool init(const OverlayConfig& cfg);
+    void set_callbacks(std::function<void()> on_show, std::function<void()> on_quit);
     void update_battery(uint8_t pct, bool charging, const std::string& dev_name = "G502 X");
     void apply_config(const OverlayConfig& cfg);
     void play_low_battery_sound();
@@ -33,6 +35,9 @@ private:
     HICON tray_icon_ = nullptr;
     NOTIFYICONDATAA nid_{};
     bool tray_added_ = false;
+    std::function<void()> on_show_;
+    std::function<void()> on_quit_;
+    static long long __stdcall tray_wnd_proc(HWND hwnd, unsigned int msg, unsigned long long wparam, long long lparam);
 };
 
 } // namespace om

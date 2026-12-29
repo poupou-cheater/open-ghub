@@ -85,6 +85,10 @@ target_link_libraries(OpenMouse PRIVATE
     ws2_32
 )
 
+if(MSVC)
+    target_link_options(OpenMouse PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+endif()
+
 add_custom_command(TARGET OpenMouse POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_SOURCE_DIR}/ui"

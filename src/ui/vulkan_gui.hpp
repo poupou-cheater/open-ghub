@@ -8,7 +8,7 @@ namespace om {
 class VulkanGui {
 public:
     VulkanGui(HidppDevice& dev, ProfileManager& pm, OverlayTray& tray, OverlayConfig& ov_cfg);
-    int run();
+    int run(bool start_minimized = false);
 
 private:
     HidppDevice& dev_;

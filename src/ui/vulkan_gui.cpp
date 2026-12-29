@@ -176,12 +176,56 @@ struct PollingRateMeter {
     }
 };
 static PollingRateMeter g_polling_meter;
+static bool g_force_quit = false;
+
+static bool is_startup_minimized_enabled() {
+    HKEY hkey = nullptr;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_READ, &hkey) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD type = 0, sz = 0;
+    bool exists = (RegQueryValueExA(hkey, "OpenGHub", nullptr, &type, nullptr, &sz) == ERROR_SUCCESS && sz > 1);
+    RegCloseKey(hkey);
+    return exists;
+}
+
+static bool set_startup_minimized_enabled(bool enable) {
+    HKEY hkey = nullptr;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hkey) != ERROR_SUCCESS) {
+        return false;
+    }
+    bool ok = false;
+    if (enable) {
+        char exe_path[MAX_PATH]{};
+        GetModuleFileNameA(nullptr, exe_path, MAX_PATH);
+        std::string val = std::string("\"") + exe_path + "\" --minimized";
+        ok = (RegSetValueExA(hkey, "OpenGHub", 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(val.c_str()), static_cast<DWORD>(val.size() + 1)) == ERROR_SUCCESS);
+    } else {
+        LSTATUS st = RegDeleteValueA(hkey, "OpenGHub");
+        ok = (st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND);
+    }
+    RegCloseKey(hkey);
+    return ok;
+}
 
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return true;
 
     switch (msg) {
+    case WM_CLOSE:
+        if (!g_force_quit) {
+            ShowWindow(hWnd, SW_HIDE);
+            return 0;
+        }
+        break;
+    case WM_SYSCOMMAND:
+        if ((wParam & 0xFFF0) == SC_MINIMIZE) {
+            ShowWindow(hWnd, SW_HIDE);
+            return 0;
+        }
+        break;
     case WM_INPUT: {
         if (!g_polling_meter.is_measuring()) break;
         UINT sz = 0;
@@ -523,7 +567,8 @@ static VulkanTex load_vulkan_texture(const char* path) {
 VulkanGui::VulkanGui(HidppDevice& dev, ProfileManager& pm, OverlayTray& tray, OverlayConfig& ov_cfg)
     : dev_(dev), pm_(pm), tray_(tray), ov_cfg_(ov_cfg) {}
 
-int VulkanGui::run() {
+int VulkanGui::run(bool start_minimized) {
+    g_force_quit = false;
     int win_w = GetPrivateProfileIntA("GUI", "WinW", 1060, ".\\config.ini");
     int win_h = GetPrivateProfileIntA("GUI", "WinH", 680, ".\\config.ini");
     if (win_w < 720) win_w = 1060;
@@ -550,8 +595,23 @@ int VulkanGui::run() {
         return 1;
     }
 
-    ShowWindow(hwnd, SW_SHOWDEFAULT);
-    UpdateWindow(hwnd);
+    if (!start_minimized) {
+        ShowWindow(hwnd, SW_SHOWDEFAULT);
+        UpdateWindow(hwnd);
+    } else {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+
+    tray_.set_callbacks(
+        [hwnd]() {
+            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        },
+        [hwnd]() {
+            g_force_quit = true;
+            PostMessageA(hwnd, WM_CLOSE, 0, 0);
+        });
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -686,6 +746,11 @@ int VulkanGui::run() {
             }
         }
 
+        if (!IsWindowVisible(hwnd)) {
+            Sleep(16);
+            continue;
+        }
+
         if (g_SwapChainRebuild) {
             RECT rc{};
             GetClientRect(hwnd, &rc);
@@ -720,7 +785,7 @@ int VulkanGui::run() {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(theme.sidebarBg));
         if (ImGui::BeginChild("TopNav", ImVec2(disp.x, kNavH), false, ImGuiWindowFlags_NoScrollbar)) {
             ImGui::SetCursorPos(ImVec2(14.0f, 10.0f));
-            const char* tab_labels[] = { "souris", "macros", "firmware & rgb", "tray & son", "profils", "debug" };
+            const char* tab_labels[] = { "souris", "macros", "settings", "tray & son", "profils", "debug" };
             for (int i = 0; i < 6; ++i) {
                 if (i > 0) ImGui::SameLine(0.0f, 8.0f);
                 char tid[32]{};
@@ -1607,58 +1672,102 @@ int VulkanGui::run() {
                 ImGui::EndChild();
                 ImGui::PopStyleColor();
             } else if (active_tab == 2) {
+                static int settings_subtab = 0;
+                const char* sub_labels[] = {
+                    "General & Demarrage",
+                    "Memoire & Reset",
+                    "RGB & Eclairage",
+                    "Firmware (0x0003)"
+                };
+
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(theme.sidebarBg));
-                if (ImGui::BeginChild("FirmwarePanel", ImVec2(480.0f, 0), true)) {
-                    bool ob = hw_onboard.value_or(false);
-                    if (menu::ui::ToggleSwitch("##ob_mode", "Memoire Interne (Onboard 0x8100)", &ob)) {
-                        dev_.set_onboard_mode(ob);
-                        hw_onboard = dev_.get_onboard_mode();
-                    }
-                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim),
-                        "Etat reel firmware : %s | Profil actif : %s",
-                        hw_onboard ? (*hw_onboard ? "Onboard" : "Host") : "N/A",
-                        hw_profile ? std::to_string(*hw_profile).c_str() : "N/A");
-                    ImGui::Spacing();
-                    if (menu::ui::StyledButton("##factory_reset_btn", "Reset Usine Souris (ROM -> Profil 0)", ImVec2(280.0f, 30.0f), false, true)) {
-                        if (dev_.factory_reset_onboard_profile0()) {
-                            DeleteFileA(".\\bindings.ini");
-                            if (auto tbl = dev_.read_onboard_profile0_buttons()) {
-                                remapper.sync_from_hw_table(*tbl);
-                                remapper.save(".\\bindings.ini");
-                            }
-                            refresh_hw();
-                            write_status = "Souris reinitialisee aux parametres d'usine (ROM).";
-                        } else {
-                            write_status = "Echec du Reset Usine.";
+                if (ImGui::BeginChild("SettingsSidebar", ImVec2(220.0f, 0), true)) {
+                    ImGui::PushFont(menu::ui::GetFonts().bold);
+                    ImGui::Text("Parametres");
+                    ImGui::PopFont();
+                    menu::ui::SubtleSeparator(6.0f);
+                    for (int si = 0; si < 4; ++si) {
+                        char sid[32]{};
+                        std::snprintf(sid, sizeof(sid), "##set_sub_%d", si);
+                        if (menu::ui::StyledButton(sid, sub_labels[si], ImVec2(-1.0f, 34.0f), settings_subtab == si)) {
+                            settings_subtab = si;
                         }
                     }
-                    menu::ui::SubtleSeparator(8.0f);
-                    if (dev_.has_rgb()) {
-                        menu::ui::ModernColorEdit4("##rgb_col", "Couleur RGB", rgb_col);
-                    } else {
-                        ImGui::TextWrapped("Ce modele (G502 X LIGHTSPEED) n'a pas de LED RGB materielle (0x8070/0x8071 absent du firmware). Seule la G502 X Plus dispose du RGB.");
-                    }
+                }
+                ImGui::EndChild();
+                ImGui::PopStyleColor();
 
-                    menu::ui::SubtleSeparator(10.0f);
+                ImGui::SameLine(0.0f, 12.0f);
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(theme.sidebarBg));
+                if (ImGui::BeginChild("SettingsContent", ImVec2(0, 0), true)) {
                     ImGui::PushFont(menu::ui::GetFonts().bold);
-                    ImGui::Text("Firmware Update (0x0003)");
+                    ImGui::Text("%s", sub_labels[settings_subtab]);
                     ImGui::PopFont();
-                    ImGui::SameLine(260.0f);
-                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim), "[%s]", fw_check_status.c_str());
-                    ImGui::SameLine(375.0f);
-                    if (menu::ui::StyledButton("##fw_check", "Check", ImVec2(80.0f, 24.0f))) {
-                        fw_entities = dev_.get_firmware_info();
-                        fw_check_status = fw_entities.empty() ? "Erreur lecture" : "Up to date";
-                    }
-                    menu::ui::SubtleSeparator(4.0f);
-                    ImGui::Text("%s", dev_name.c_str());
-                    for (const auto& e : fw_entities) {
-                        if (e.type == 0x08 || (e.prefix.empty() && e.rev == 0 && e.build == 0)) {
-                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim), "00.00");
+                    menu::ui::SubtleSeparator(8.0f);
+
+                    if (settings_subtab == 0) {
+                        static bool startup_min = is_startup_minimized_enabled();
+                        if (ImGui::Checkbox("Lancer au demarrage de Windows (minimise dans le tray)", &startup_min)) {
+                            set_startup_minimized_enabled(startup_min);
+                            startup_min = is_startup_minimized_enabled();
+                        }
+                        ImGui::Spacing();
+                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim),
+                            "Comportement de la fenetre :");
+                        ImGui::BulletText("Les boutons '-' (Reduire) et 'X' (Fermer) cachent l'application dans le systray.");
+                        ImGui::BulletText("Clic droit sur l'icone batterie en bas a droite -> Ouvrir Open G HUB / Quitter.");
+                    } else if (settings_subtab == 1) {
+                        bool ob = hw_onboard.value_or(false);
+                        if (menu::ui::ToggleSwitch("##ob_mode", "Memoire Interne (Onboard 0x8100)", &ob)) {
+                            dev_.set_onboard_mode(ob);
+                            hw_onboard = dev_.get_onboard_mode();
+                        }
+                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim),
+                            "Etat reel firmware : %s | Profil actif : %s",
+                            hw_onboard ? (*hw_onboard ? "Onboard" : "Host") : "N/A",
+                            hw_profile ? std::to_string(*hw_profile).c_str() : "N/A");
+                        menu::ui::SubtleSeparator(10.0f);
+                        if (menu::ui::StyledButton("##factory_reset_btn", "Reset Usine Souris (ROM -> Profil 0)", ImVec2(300.0f, 34.0f), false, true)) {
+                            if (dev_.factory_reset_onboard_profile0()) {
+                                DeleteFileA(".\\bindings.ini");
+                                if (auto tbl = dev_.read_onboard_profile0_buttons()) {
+                                    remapper.sync_from_hw_table(*tbl);
+                                    remapper.save(".\\bindings.ini");
+                                }
+                                refresh_hw();
+                                write_status = "Souris reinitialisee aux parametres d'usine (ROM).";
+                            } else {
+                                write_status = "Echec du Reset Usine.";
+                            }
+                        }
+                        if (!write_status.empty()) {
+                            ImGui::Spacing();
+                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.accentHover), "%s", write_status.c_str());
+                        }
+                    } else if (settings_subtab == 2) {
+                        if (dev_.has_rgb()) {
+                            menu::ui::ModernColorEdit4("##rgb_col", "Couleur RGB", rgb_col);
                         } else {
-                            char fw_line[64]{};
-                            std::snprintf(fw_line, sizeof(fw_line), "%s %02X.%02X", e.prefix.c_str(), e.rev, e.build);
-                            ImGui::Text("%s", fw_line);
+                            ImGui::TextWrapped("Ce modele (%s) n'a pas de LED RGB materielle (0x8070/0x8071 absent du firmware). Seule la G502 X Plus dispose du RGB.", dev_name.c_str());
+                        }
+                    } else if (settings_subtab == 3) {
+                        ImGui::Text("Modele : %s", dev_name.c_str());
+                        ImGui::SameLine(260.0f);
+                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim), "[%s]", fw_check_status.c_str());
+                        ImGui::SameLine(380.0f);
+                        if (menu::ui::StyledButton("##fw_check", "Check", ImVec2(90.0f, 26.0f), true)) {
+                            fw_entities = dev_.get_firmware_info();
+                            fw_check_status = fw_entities.empty() ? "Erreur lecture" : "Up to date";
+                        }
+                        menu::ui::SubtleSeparator(8.0f);
+                        for (const auto& e : fw_entities) {
+                            if (e.type == 0x08 || (e.prefix.empty() && e.rev == 0 && e.build == 0)) {
+                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim), "00.00");
+                            } else {
+                                char fw_line[64]{};
+                                std::snprintf(fw_line, sizeof(fw_line), "%s %02X.%02X", e.prefix.c_str(), e.rev, e.build);
+                                ImGui::Text("%s", fw_line);
+                            }
                         }
                     }
                 }

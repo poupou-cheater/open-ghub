@@ -113,18 +113,51 @@ HICON OverlayTray::create_battery_hicon(uint8_t pct, bool charging, bool show_pc
     return icon ? icon : LoadIconA(nullptr, IDI_APPLICATION);
 }
 
+void OverlayTray::set_callbacks(std::function<void()> on_show, std::function<void()> on_quit) {
+    on_show_ = std::move(on_show);
+    on_quit_ = std::move(on_quit);
+}
+
+LRESULT CALLBACK OverlayTray::tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    auto* self = reinterpret_cast<OverlayTray*>(GetWindowLongPtrA(hwnd, GWLP_USERDATA));
+    if (msg == WM_TRAY_CALLBACK && self) {
+        if (lparam == WM_LBUTTONDBLCLK || lparam == WM_LBUTTONUP) {
+            if (self->on_show_) self->on_show_();
+        } else if (lparam == WM_RBUTTONUP) {
+            HMENU menu = CreatePopupMenu();
+            if (menu) {
+                AppendMenuA(menu, MF_STRING, 1001, "Ouvrir Open G HUB");
+                AppendMenuA(menu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuA(menu, MF_STRING, 1002, "Quitter");
+                POINT pt{};
+                GetCursorPos(&pt);
+                SetForegroundWindow(hwnd);
+                UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                    pt.x, pt.y, 0, hwnd, nullptr);
+                PostMessageA(hwnd, WM_NULL, 0, 0);
+                DestroyMenu(menu);
+                if (cmd == 1001 && self->on_show_) self->on_show_();
+                else if (cmd == 1002 && self->on_quit_) self->on_quit_();
+            }
+        }
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wparam, lparam);
+}
+
 bool OverlayTray::init(const OverlayConfig& cfg) {
     cfg_ = cfg;
     HINSTANCE hinst = GetModuleHandleA(nullptr);
 
     WNDCLASSA wc_tray{};
-    wc_tray.lpfnWndProc = DefWindowProcA;
+    wc_tray.lpfnWndProc = tray_wnd_proc;
     wc_tray.hInstance = hinst;
     wc_tray.lpszClassName = "OpenMouseTrayClass";
     RegisterClassA(&wc_tray);
     tray_hwnd_ = CreateWindowExA(0, wc_tray.lpszClassName, "OpenMouseTray", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, hinst, nullptr);
 
     if (tray_hwnd_) {
+        SetWindowLongPtrA(tray_hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
         nid_.cbSize = sizeof(NOTIFYICONDATAA);
         nid_.hWnd = tray_hwnd_;
         nid_.uID = 1;
