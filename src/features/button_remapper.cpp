@@ -147,11 +147,25 @@ void ButtonRemapper::save(const std::string& path) const {
     }
 }
 
+static bool is_extended_vk(uint16_t vk) {
+    switch (vk) {
+    case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT:
+    case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END:
+    case VK_PRIOR: case VK_NEXT:
+    case VK_RCONTROL: case VK_RMENU: case VK_LWIN: case VK_RWIN:
+    case VK_DIVIDE:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static void send_key_event(uint16_t vk, bool down) {
     INPUT in{};
     in.type = INPUT_KEYBOARD;
     in.ki.wVk = vk;
-    in.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+    in.ki.wScan = static_cast<WORD>(MapVirtualKeyA(vk, MAPVK_VK_TO_VSC));
+    in.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | (is_extended_vk(vk) ? KEYEVENTF_EXTENDEDKEY : 0);
     SendInput(1, &in, sizeof(INPUT));
 }
 
@@ -337,8 +351,20 @@ std::array<std::array<uint8_t, 4>, 11> ButtonRemapper::build_hw_button_table() c
             if (cons != 0) {
                 tbl[slot] = { 0x80, 0x03, static_cast<uint8_t>((cons >> 8) & 0xFF), static_cast<uint8_t>(cons & 0xFF) };
             } else {
-                uint8_t usage = vk_to_hid(b.vk);
-                if (usage != 0) tbl[slot] = { 0x80, 0x02, 0x00, usage };
+                uint8_t mod_mask = 0;
+                if (b.vk == VK_LCONTROL || b.vk == VK_CONTROL) mod_mask = 0x01;
+                else if (b.vk == VK_LSHIFT || b.vk == VK_SHIFT) mod_mask = 0x02;
+                else if (b.vk == VK_LMENU || b.vk == VK_MENU) mod_mask = 0x04;
+                else if (b.vk == VK_LWIN) mod_mask = 0x08;
+                else if (b.vk == VK_RCONTROL) mod_mask = 0x10;
+                else if (b.vk == VK_RSHIFT) mod_mask = 0x20;
+                else if (b.vk == VK_RMENU) mod_mask = 0x40;
+                if (mod_mask != 0) {
+                    tbl[slot] = { 0x80, 0x02, mod_mask, 0x00 };
+                } else {
+                    uint8_t usage = vk_to_hid(b.vk);
+                    if (usage != 0) tbl[slot] = { 0x80, 0x02, 0x00, usage };
+                }
             }
             break;
         }
@@ -382,7 +408,17 @@ void ButtonRemapper::sync_from_hw_table(const std::array<std::array<uint8_t, 4>,
             else if (e[2] == 0x04 && e[3] == 0x2B) bindings_[ui_id] = { BindType::AltTab, 0 };
             else if (e[2] == 0x08 && e[3] == vk_to_hid('D')) bindings_[ui_id] = { BindType::ShowDesktop, 0 };
             else if (e[2] == 0x00 && e[3] >= 0x68 && e[3] <= 0x71) bindings_[ui_id] = { BindType::Macro, static_cast<uint16_t>(e[3] - 0x68) };
-            else bindings_[ui_id] = { BindType::Key, hid_to_vk(e[3]) };
+            else if (e[2] != 0 && e[3] == 0x00) {
+                uint16_t mvk = 0;
+                if (e[2] & 0x01) mvk = VK_LCONTROL;
+                else if (e[2] & 0x02) mvk = VK_LSHIFT;
+                else if (e[2] & 0x04) mvk = VK_LMENU;
+                else if (e[2] & 0x08) mvk = VK_LWIN;
+                else if (e[2] & 0x10) mvk = VK_RCONTROL;
+                else if (e[2] & 0x20) mvk = VK_RSHIFT;
+                else if (e[2] & 0x40) mvk = VK_RMENU;
+                bindings_[ui_id] = { BindType::Key, mvk };
+            } else bindings_[ui_id] = { BindType::Key, hid_to_vk(e[3]) };
         }
     }
 }

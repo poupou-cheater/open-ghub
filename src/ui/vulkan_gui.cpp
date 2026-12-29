@@ -34,11 +34,98 @@ static VkDescriptorPool g_DescriptorPool = VK_NULL_HANDLE;
 static bool g_SwapChainRebuild = false;
 static int g_MinImageCount = 2;
 
+struct PollingRateMeter {
+    static constexpr size_t kCap = 4096;
+    static constexpr int kHist = 80;
+    LARGE_INTEGER freq{};
+    uint64_t ts[kCap]{};
+    size_t head = 0;
+    size_t count = 0;
+    float current_hz = 0.0f;
+    float peak_hz = 0.0f;
+    float avg_hz = 0.0f;
+    float history[kHist]{};
+    uint64_t last_ui_ts = 0;
+    double sum_hz = 0.0;
+    uint64_t samples = 0;
+
+    void init() {
+        if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+    }
+    void on_mouse_move() {
+        init();
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        ts[head] = static_cast<uint64_t>(now.QuadPart);
+        head = (head + 1) % kCap;
+        if (count < kCap) ++count;
+    }
+    void reset() {
+        count = 0;
+        head = 0;
+        current_hz = 0.0f;
+        peak_hz = 0.0f;
+        avg_hz = 0.0f;
+        sum_hz = 0.0;
+        samples = 0;
+        for (int i = 0; i < kHist; ++i) history[i] = 0.0f;
+    }
+    void update() {
+        init();
+        LARGE_INTEGER now_li{};
+        QueryPerformanceCounter(&now_li);
+        const uint64_t now = static_cast<uint64_t>(now_li.QuadPart);
+        const uint64_t step_ticks = static_cast<uint64_t>(freq.QuadPart / 10); // 100ms UI update
+        if (last_ui_ts != 0 && (now - last_ui_ts) < step_ticks) return;
+        last_ui_ts = now;
+
+        const uint64_t win_ticks = static_cast<uint64_t>(freq.QuadPart / 4); // 250ms window
+        size_t in_win = 0;
+        uint64_t oldest = 0, newest = 0;
+        for (size_t i = 0; i < count; ++i) {
+            size_t idx = (head + kCap - 1 - i) % kCap;
+            uint64_t t = ts[idx];
+            if (now - t > win_ticks) break;
+            if (in_win == 0) newest = t;
+            oldest = t;
+            ++in_win;
+        }
+        if (in_win >= 2 && newest > oldest) {
+            double span_s = static_cast<double>(newest - oldest) / static_cast<double>(freq.QuadPart);
+            current_hz = static_cast<float>((in_win - 1) / span_s);
+            if (current_hz > peak_hz) peak_hz = current_hz;
+            sum_hz += current_hz;
+            ++samples;
+            avg_hz = static_cast<float>(sum_hz / static_cast<double>(samples));
+        } else {
+            current_hz = 0.0f;
+        }
+        for (int i = 0; i < kHist - 1; ++i) history[i] = history[i + 1];
+        history[kHist - 1] = current_hz;
+    }
+};
+static PollingRateMeter g_polling_meter;
+
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return true;
 
     switch (msg) {
+    case WM_INPUT: {
+        UINT sz = 0;
+        GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, nullptr, &sz, sizeof(RAWINPUTHEADER));
+        if (sz > 0 && sz <= 128) {
+            uint8_t buf[128]{};
+            if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, buf, &sz, sizeof(RAWINPUTHEADER)) == sz) {
+                auto* raw = reinterpret_cast<RAWINPUT*>(buf);
+                if (raw->header.dwType == RIM_TYPEMOUSE &&
+                    (raw->data.mouse.lLastX != 0 || raw->data.mouse.lLastY != 0)) {
+                    g_polling_meter.on_mouse_move();
+                }
+            }
+        }
+        break;
+    }
     case WM_SIZE:
         if (g_Device != VK_NULL_HANDLE && wParam != SIZE_MINIMIZED) {
             g_MainWindowData.Width = LOWORD(lParam);
@@ -373,6 +460,13 @@ int VulkanGui::run() {
     WNDCLASSEXA wc{ sizeof(WNDCLASSEXA), CS_CLASSDC, WndProc, 0L, 0L, GetModuleHandleA(nullptr), nullptr, nullptr, nullptr, nullptr, "OpenMouseVulkanWnd", nullptr };
     RegisterClassExA(&wc);
     HWND hwnd = CreateWindowA(wc.lpszClassName, "Open Mouse (C++20 + Vulkan)", WS_OVERLAPPEDWINDOW, 100, 100, win_w, win_h, nullptr, nullptr, wc.hInstance, nullptr);
+
+    RAWINPUTDEVICE rid{};
+    rid.usUsagePage = 0x01;
+    rid.usUsage = 0x02;
+    rid.dwFlags = RIDEV_INPUTSINK;
+    rid.hwndTarget = hwnd;
+    RegisterRawInputDevices(&rid, 1, sizeof(rid));
 
     BOOL dark_mode = TRUE;
     DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark_mode, sizeof(dark_mode));
@@ -980,6 +1074,25 @@ int VulkanGui::run() {
                         ImGui::Spacing();
                         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.accentHover), "%s", write_status.c_str());
                     }
+
+                    menu::ui::SubtleSeparator(8.0f);
+                    g_polling_meter.update();
+                    ImGui::PushFont(menu::ui::GetFonts().bold);
+                    ImGui::Text("Testeur Polling Rate (Live)");
+                    ImGui::PopFont();
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.accentHover),
+                        "Live: %.0f Hz   |   Pic: %.0f Hz   |   Moy: %.0f Hz",
+                        g_polling_meter.current_hz, g_polling_meter.peak_hz, g_polling_meter.avg_hz);
+                    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 70.0f);
+                    if (menu::ui::StyledButton("##poll_reset", "Reset", ImVec2(70.0f, 24.0f))) {
+                        g_polling_meter.reset();
+                    }
+                    float max_plot = (std::max)(1200.0f, g_polling_meter.peak_hz * 1.15f);
+                    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.08f, 0.08f, 0.11f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_PlotLines, ImGui::ColorConvertU32ToFloat4(theme.accent));
+                    ImGui::PlotLines("##poll_plot", g_polling_meter.history, PollingRateMeter::kHist, 0,
+                        "Bougez la souris en cercle pour mesurer le polling rate", 0.0f, max_plot, ImVec2(-1.0f, 58.0f));
+                    ImGui::PopStyleColor(2);
                 }
                 ImGui::EndChild();
                 ImGui::PopStyleColor();
