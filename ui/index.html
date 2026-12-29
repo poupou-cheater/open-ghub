@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Open Mouse — G502 X Control</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <h1>Open Mouse</h1>
+      <span id="device-name" class="badge">Connexion...</span>
+    </div>
+    <div class="status-pills">
+      <span id="battery-pill" class="pill">Batterie: --%</span>
+      <span id="dpi-pill" class="pill">DPI: --</span>
+      <span id="hz-pill" class="pill">Polling: -- Hz</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="mouse-preview">
+      <h2>G502 X LIGHTSPEED</h2>
+      <div class="svg-wrap">
+        <img src="/assets/logitech-g502-x.svg" alt="G502 X" id="mouse-svg" />
+      </div>
+      <p class="hint">Cliquez sur un bouton ou utilisez les onglets pour configurer la souris et sa mémoire interne.</p>
+    </aside>
+
+    <section class="panel">
+      <nav class="tabs">
+        <button class="tab active" data-tab="dpi">DPI & Capteur</button>
+        <button class="tab" data-tab="buttons">Boutons & Macros</button>
+        <button class="tab" data-tab="rgb">RGB & Firmware</button>
+        <button class="tab" data-tab="overlay">Overlay & Bridge</button>
+        <button class="tab" data-tab="profiles">Profils (INI/JSON)</button>
+      </nav>
+
+      <div id="tab-dpi" class="tab-content active">
+        <h3>Sensibilité (DPI)</h3>
+        <div class="control-row">
+          <input type="range" id="dpi-slider" min="100" max="25600" step="50" value="1300" />
+          <input type="number" id="dpi-input" min="100" max="25600" step="50" value="1300" />
+          <button id="btn-apply-dpi" class="btn primary">Appliquer</button>
+        </div>
+        <div class="presets">
+          <button class="btn" data-dpi="400">400</button>
+          <button class="btn" data-dpi="800">800</button>
+          <button class="btn" data-dpi="1300">1300</button>
+          <button class="btn" data-dpi="1600">1600</button>
+          <button class="btn" data-dpi="3200">3200</button>
+        </div>
+
+        <h3>Polling Rate (Hz)</h3>
+        <div class="presets">
+          <button class="btn hz-btn" data-hz="125">125 Hz</button>
+          <button class="btn hz-btn" data-hz="250">250 Hz</button>
+          <button class="btn hz-btn" data-hz="500">500 Hz</button>
+          <button class="btn hz-btn" data-hz="1000">1000 Hz</button>
+        </div>
+      </div>
+
+      <div id="tab-buttons" class="tab-content">
+        <h3>Remapping & Macros</h3>
+        <p class="hint">Sélectionnez un bouton sur le schéma ou dans la liste pour lui assigner une touche ou une macro.</p>
+        <div class="control-row">
+          <select id="btn-select">
+            <option value="1">Bouton Gauche</option>
+            <option value="2">Bouton Droit</option>
+            <option value="3">Clic Molette</option>
+            <option value="4">Précédent (G4)</option>
+            <option value="5">Suivant (G5)</option>
+            <option value="6">DPI Shift (Sniper)</option>
+            <option value="7">G7 (DPI -)</option>
+            <option value="8">G8 (DPI +)</option>
+          </select>
+          <input type="text" id="btn-action" placeholder="Touche ou Macro (ex: Ctrl+C)" />
+          <button class="btn primary">Assigner</button>
+        </div>
+      </div>
+
+      <div id="tab-rgb" class="tab-content">
+        <h3>RGB & Mémoire Interne</h3>
+        <div class="control-row">
+          <label><input type="checkbox" id="onboard-toggle" checked /> Activer la mémoire interne (fonctionne sans l'app)</label>
+        </div>
+        <div class="control-row">
+          <label>Couleur RGB :</label>
+          <input type="color" id="rgb-color" value="#00aeef" />
+          <select id="rgb-mode">
+            <option value="static">Statique</option>
+            <option value="breathing">Respiration</option>
+            <option value="cycle">Cycle</option>
+            <option value="off">Éteint</option>
+          </select>
+          <button class="btn primary">Sauvegarder dans Firmware</button>
+        </div>
+      </div>
+
+      <div id="tab-overlay" class="tab-content">
+        <h3>Extension Bridge / Overlay Batterie</h3>
+        <div class="control-row">
+          <label><input type="checkbox" id="ov-enabled" checked /> Afficher l'overlay</label>
+          <label><input type="checkbox" id="ov-pct" checked /> Afficher le pourcentage (%)</label>
+        </div>
+        <div class="control-row">
+          <label>Position :</label>
+          <select id="ov-pos">
+            <option value="bottom-right">Bas Droite</option>
+            <option value="bottom-left">Bas Gauche</option>
+            <option value="top-right">Haut Droite</option>
+            <option value="top-left">Haut Gauche</option>
+            <option value="custom">Personnalisée (X/Y)</option>
+          </select>
+        </div>
+        <div class="control-row">
+          <label>Action batterie faible (%) :</label>
+          <input type="number" id="ov-thresh" min="5" max="50" value="15" />
+          <select id="ov-action">
+            <option value="notify">Notification</option>
+            <option value="none">Aucune</option>
+            <option value="command">Exécuter commande</option>
+          </select>
+          <button id="btn-save-overlay" class="btn primary">Sauvegarder Overlay</button>
+        </div>
+      </div>
+
+      <div id="tab-profiles" class="tab-content">
+        <h3>Profils (JSON / INI)</h3>
+        <div class="control-row">
+          <input type="text" id="prof-name" placeholder="Nom du profil (ex: Valorant)" />
+          <input type="text" id="prof-exe" placeholder="Exécutable cible (ex: VALORANT.exe)" />
+          <button class="btn primary">Créer / Sauvegarder</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
