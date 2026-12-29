@@ -86,24 +86,32 @@ void MacroEngine::sync_snapshot() {
     snapshot_ = macros_;
 }
 
+static std::string resolve_macro_ini(const std::string& path) {
+    if (path.find('\\') == std::string::npos && path.find('/') == std::string::npos) {
+        return ".\\" + path;
+    }
+    return path;
+}
+
 void MacroEngine::load(const std::string& path) {
+    const std::string p = resolve_macro_ini(path);
     std::lock_guard<std::mutex> lk(mtx_);
     macros_.clear();
-    int cnt = GetPrivateProfileIntA("Macros", "Count", 0, path.c_str());
+    int cnt = GetPrivateProfileIntA("Macros", "Count", 0, p.c_str());
     for (int i = 0; i < cnt && i < kMaxMacros; ++i) {
         std::string sec = "Macro" + std::to_string(i);
         char nbuf[64]{};
-        GetPrivateProfileStringA(sec.c_str(), "Name", ("Macro " + std::to_string(i + 1)).c_str(), nbuf, sizeof(nbuf), path.c_str());
+        GetPrivateProfileStringA(sec.c_str(), "Name", ("Macro " + std::to_string(i + 1)).c_str(), nbuf, sizeof(nbuf), p.c_str());
         MacroDef m;
         m.name = nbuf;
-        m.type = GetPrivateProfileIntA(sec.c_str(), "Type", 0, path.c_str());
-        m.advanced_delay = GetPrivateProfileIntA(sec.c_str(), "AdvDelay", 0, path.c_str()) != 0;
+        m.type = GetPrivateProfileIntA(sec.c_str(), "Type", 0, p.c_str());
+        m.advanced_delay = GetPrivateProfileIntA(sec.c_str(), "AdvDelay", 0, p.c_str()) != 0;
 
-        int ecnt = GetPrivateProfileIntA(sec.c_str(), "Events", -1, path.c_str());
+        int ecnt = GetPrivateProfileIntA(sec.c_str(), "Events", -1, p.c_str());
         if (ecnt >= 0) {
             for (int e = 0; e < ecnt && e < 256; ++e) {
                 char ebuf[64]{};
-                GetPrivateProfileStringA(sec.c_str(), ("E" + std::to_string(e)).c_str(), "", ebuf, sizeof(ebuf), path.c_str());
+                GetPrivateProfileStringA(sec.c_str(), ("E" + std::to_string(e)).c_str(), "", ebuf, sizeof(ebuf), p.c_str());
                 int k = 0, vk = 0, ms = 20;
                 if (std::sscanf(ebuf, "%d,%d,%d", &k, &vk, &ms) == 3) {
                     m.events.push_back({ static_cast<MacroEvent::Kind>(k), static_cast<uint16_t>(vk), ms });
@@ -111,10 +119,10 @@ void MacroEngine::load(const std::string& path) {
             }
         } else {
             // Migrate legacy S0..Sn format
-            int scnt = GetPrivateProfileIntA(sec.c_str(), "Steps", 0, path.c_str());
+            int scnt = GetPrivateProfileIntA(sec.c_str(), "Steps", 0, p.c_str());
             for (int s = 0; s < scnt && s < 64; ++s) {
                 char sbuf[64]{};
-                GetPrivateProfileStringA(sec.c_str(), ("S" + std::to_string(s)).c_str(), "", sbuf, sizeof(sbuf), path.c_str());
+                GetPrivateProfileStringA(sec.c_str(), ("S" + std::to_string(s)).c_str(), "", sbuf, sizeof(sbuf), p.c_str());
                 int d = 0, vk = 0, ms = 50;
                 if (std::sscanf(sbuf, "%d,%d,%d", &d, &vk, &ms) == 3) {
                     if (d != 0) {
@@ -136,20 +144,21 @@ void MacroEngine::load(const std::string& path) {
 }
 
 void MacroEngine::save(const std::string& path) const {
+    const std::string p = resolve_macro_ini(path);
     std::lock_guard<std::mutex> lk(mtx_);
-    WritePrivateProfileStringA("Macros", "Count", std::to_string(macros_.size()).c_str(), path.c_str());
+    WritePrivateProfileStringA("Macros", "Count", std::to_string(macros_.size()).c_str(), p.c_str());
     for (size_t i = 0; i < macros_.size(); ++i) {
         std::string sec = "Macro" + std::to_string(i);
-        WritePrivateProfileStringA(sec.c_str(), "Name", macros_[i].name.c_str(), path.c_str());
-        WritePrivateProfileStringA(sec.c_str(), "Type", std::to_string(macros_[i].type).c_str(), path.c_str());
-        WritePrivateProfileStringA(sec.c_str(), "AdvDelay", macros_[i].advanced_delay ? "1" : "0", path.c_str());
-        WritePrivateProfileStringA(sec.c_str(), "Events", std::to_string(macros_[i].events.size()).c_str(), path.c_str());
+        WritePrivateProfileStringA(sec.c_str(), "Name", macros_[i].name.c_str(), p.c_str());
+        WritePrivateProfileStringA(sec.c_str(), "Type", std::to_string(macros_[i].type).c_str(), p.c_str());
+        WritePrivateProfileStringA(sec.c_str(), "AdvDelay", macros_[i].advanced_delay ? "1" : "0", p.c_str());
+        WritePrivateProfileStringA(sec.c_str(), "Events", std::to_string(macros_[i].events.size()).c_str(), p.c_str());
         for (size_t e = 0; e < macros_[i].events.size(); ++e) {
             std::string k = "E" + std::to_string(e);
             std::string v = std::to_string(static_cast<int>(macros_[i].events[e].kind)) + "," +
                             std::to_string(macros_[i].events[e].vk) + "," +
                             std::to_string(macros_[i].events[e].delay_ms);
-            WritePrivateProfileStringA(sec.c_str(), k.c_str(), v.c_str(), path.c_str());
+            WritePrivateProfileStringA(sec.c_str(), k.c_str(), v.c_str(), p.c_str());
         }
     }
 }
@@ -171,6 +180,15 @@ std::vector<MacroEvent> MacroEngine::take_recorded_events() {
     auto out = std::move(recorded_);
     recorded_.clear();
     return out;
+}
+
+void MacroEngine::test_macro(int slot) {
+    if (slot < 0 || slot >= kMaxMacros) return;
+    run_gen_.fetch_add(1);
+    active_type_.store(0);
+    active_slot_.store(slot);
+    work_cv_.notify_one();
+    Logger::info("Macro", "Test playback triggered for slot " + std::to_string(slot));
 }
 
 void MacroEngine::trigger_slot(int slot, bool is_down) {
@@ -309,6 +327,7 @@ long long __stdcall MacroEngine::ll_keyboard_proc(int nCode, unsigned long long 
                     has_macro = (slot < static_cast<int>(eng.snapshot_.size()) && !eng.snapshot_[slot].events.empty());
                 }
                 if (has_macro) {
+                    Logger::info("Macro", "Hook intercepted F" + std::to_string(13 + slot) + (is_down ? " DOWN" : " UP"));
                     eng.trigger_slot(slot, is_down);
                     return 1; // Block F13..F22 from reaching apps
                 }

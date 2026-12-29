@@ -35,9 +35,19 @@ static bool g_SwapChainRebuild = false;
 static int g_MinImageCount = 2;
 
 struct PollingRateMeter {
+    enum class State { Idle, Warmup, Measuring, Done };
     static constexpr size_t kCap = 4096;
     static constexpr int kHist = 80;
+    static constexpr double kWarmupSec = 2.0;
+    static constexpr double kMeasureSec = 8.0;
+
     LARGE_INTEGER freq{};
+    State state = State::Idle;
+    uint64_t test_start_ts = 0;
+    uint64_t first_meas_ts = 0;
+    uint64_t last_meas_ts = 0;
+    uint64_t total_events = 0;
+
     uint64_t ts[kCap]{};
     size_t head = 0;
     size_t count = 0;
@@ -46,35 +56,93 @@ struct PollingRateMeter {
     float avg_hz = 0.0f;
     float history[kHist]{};
     uint64_t last_ui_ts = 0;
-    double sum_hz = 0.0;
-    uint64_t samples = 0;
+    double elapsed_sec = 0.0;
 
     void init() {
         if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
     }
-    void on_mouse_move() {
-        init();
-        LARGE_INTEGER now{};
-        QueryPerformanceCounter(&now);
-        ts[head] = static_cast<uint64_t>(now.QuadPart);
-        head = (head + 1) % kCap;
-        if (count < kCap) ++count;
-    }
+    bool is_measuring() const { return state == State::Measuring; }
+    bool is_running() const { return state == State::Warmup || state == State::Measuring; }
+
     void reset() {
+        state = State::Idle;
+        test_start_ts = 0;
+        first_meas_ts = 0;
+        last_meas_ts = 0;
+        total_events = 0;
         count = 0;
         head = 0;
         current_hz = 0.0f;
         peak_hz = 0.0f;
         avg_hz = 0.0f;
-        sum_hz = 0.0;
-        samples = 0;
+        last_ui_ts = 0;
+        elapsed_sec = 0.0;
         for (int i = 0; i < kHist; ++i) history[i] = 0.0f;
     }
+
+    void start() {
+        init();
+        reset();
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        test_start_ts = static_cast<uint64_t>(now.QuadPart);
+        state = State::Warmup;
+    }
+
+    void stop() {
+        if (state == State::Measuring && total_events >= 2 && last_meas_ts > first_meas_ts) {
+            double span_s = static_cast<double>(last_meas_ts - first_meas_ts) / static_cast<double>(freq.QuadPart);
+            avg_hz = static_cast<float>((total_events - 1) / span_s);
+            state = State::Done;
+        } else {
+            state = State::Idle;
+        }
+    }
+
+    void on_mouse_move() {
+        if (state != State::Measuring) return;
+        init();
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        uint64_t t = static_cast<uint64_t>(now.QuadPart);
+        if (total_events == 0) first_meas_ts = t;
+        last_meas_ts = t;
+        ++total_events;
+        ts[head] = t;
+        head = (head + 1) % kCap;
+        if (count < kCap) ++count;
+    }
+
     void update() {
+        if (!is_running()) return;
         init();
         LARGE_INTEGER now_li{};
         QueryPerformanceCounter(&now_li);
         const uint64_t now = static_cast<uint64_t>(now_li.QuadPart);
+        elapsed_sec = static_cast<double>(now - test_start_ts) / static_cast<double>(freq.QuadPart);
+
+        if (state == State::Warmup) {
+            if (elapsed_sec >= kWarmupSec) {
+                state = State::Measuring;
+                first_meas_ts = 0;
+                last_meas_ts = 0;
+                total_events = 0;
+                count = 0;
+                head = 0;
+                last_ui_ts = 0;
+            }
+            return;
+        }
+
+        if (elapsed_sec >= (kWarmupSec + kMeasureSec)) {
+            if (total_events >= 2 && last_meas_ts > first_meas_ts) {
+                double span_s = static_cast<double>(last_meas_ts - first_meas_ts) / static_cast<double>(freq.QuadPart);
+                avg_hz = static_cast<float>((total_events - 1) / span_s);
+            }
+            state = State::Done;
+            return;
+        }
+
         const uint64_t step_ticks = static_cast<uint64_t>(freq.QuadPart / 10); // 100ms UI update
         if (last_ui_ts != 0 && (now - last_ui_ts) < step_ticks) return;
         last_ui_ts = now;
@@ -90,15 +158,18 @@ struct PollingRateMeter {
             oldest = t;
             ++in_win;
         }
-        if (in_win >= 2 && newest > oldest) {
+        if (in_win >= 10 && newest > oldest) {
             double span_s = static_cast<double>(newest - oldest) / static_cast<double>(freq.QuadPart);
-            current_hz = static_cast<float>((in_win - 1) / span_s);
-            if (current_hz > peak_hz) peak_hz = current_hz;
-            sum_hz += current_hz;
-            ++samples;
-            avg_hz = static_cast<float>(sum_hz / static_cast<double>(samples));
+            if (span_s >= 0.15) {
+                current_hz = static_cast<float>((in_win - 1) / span_s);
+                if (current_hz > peak_hz) peak_hz = current_hz;
+            }
         } else {
             current_hz = 0.0f;
+        }
+        if (total_events >= 2 && last_meas_ts > first_meas_ts) {
+            double span_s = static_cast<double>(last_meas_ts - first_meas_ts) / static_cast<double>(freq.QuadPart);
+            avg_hz = static_cast<float>((total_events - 1) / span_s);
         }
         for (int i = 0; i < kHist - 1; ++i) history[i] = history[i + 1];
         history[kHist - 1] = current_hz;
@@ -112,6 +183,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
     switch (msg) {
     case WM_INPUT: {
+        if (!g_polling_meter.is_measuring()) break;
         UINT sz = 0;
         GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, nullptr, &sz, sizeof(RAWINPUTHEADER));
         if (sz > 0 && sz <= 128) {
@@ -452,8 +524,8 @@ VulkanGui::VulkanGui(HidppDevice& dev, ProfileManager& pm, OverlayTray& tray, Ov
     : dev_(dev), pm_(pm), tray_(tray), ov_cfg_(ov_cfg) {}
 
 int VulkanGui::run() {
-    int win_w = GetPrivateProfileIntA("GUI", "WinW", 1060, "config.ini");
-    int win_h = GetPrivateProfileIntA("GUI", "WinH", 680, "config.ini");
+    int win_w = GetPrivateProfileIntA("GUI", "WinW", 1060, ".\\config.ini");
+    int win_h = GetPrivateProfileIntA("GUI", "WinH", 680, ".\\config.ini");
     if (win_w < 720) win_w = 1060;
     if (win_h < 480) win_h = 680;
 
@@ -510,7 +582,7 @@ int VulkanGui::run() {
     if (!g502x_side_tex.ds) g502x_side_tex = load_vulkan_texture("build/Release/ui/assets/g502x_side.png");
 
     auto& remapper = ButtonRemapper::instance();
-    remapper.load("bindings.ini");
+    remapper.load(".\\bindings.ini");
 
     // Strictly confirmed hardware state
     std::optional<uint16_t> hw_dpi;
@@ -527,7 +599,7 @@ int VulkanGui::run() {
     std::string fw_check_status = "Up to date";
 
     auto& macro_eng = MacroEngine::instance();
-    macro_eng.load("macros.ini");
+    macro_eng.load(".\\macros.ini");
     macro_eng.install_hook();
 
     int selected_macro = 0;
@@ -540,16 +612,16 @@ int VulkanGui::run() {
     bool open_macro_add_popup = false;
 
     OnboardDpiConfig dpi_cfg{};
-    int dpi_view_mode = GetPrivateProfileIntA("GUI", "DpiViewMode", 0, "config.ini"); // 0 = Slots, 1 = Single
-    int active_tab = GetPrivateProfileIntA("GUI", "ActiveTab", 0, "config.ini");
+    int dpi_view_mode = GetPrivateProfileIntA("GUI", "DpiViewMode", 0, ".\\config.ini"); // 0 = Slots, 1 = Single
+    int active_tab = GetPrivateProfileIntA("GUI", "ActiveTab", 0, ".\\config.ini");
     if (active_tab < 0 || active_tab > 5) active_tab = 0;
-    int mouse_view = GetPrivateProfileIntA("GUI", "MouseView", 0, "config.ini");
+    int mouse_view = GetPrivateProfileIntA("GUI", "MouseView", 0, ".\\config.ini");
     if (mouse_view < 0 || mouse_view > 1) mouse_view = 0;
 
     auto save_gui_state = [&]() {
-        WritePrivateProfileStringA("GUI", "DpiViewMode", std::to_string(dpi_view_mode).c_str(), "config.ini");
-        WritePrivateProfileStringA("GUI", "ActiveTab", std::to_string(active_tab).c_str(), "config.ini");
-        WritePrivateProfileStringA("GUI", "MouseView", std::to_string(mouse_view).c_str(), "config.ini");
+        WritePrivateProfileStringA("GUI", "DpiViewMode", std::to_string(dpi_view_mode).c_str(), ".\\config.ini");
+        WritePrivateProfileStringA("GUI", "ActiveTab", std::to_string(active_tab).c_str(), ".\\config.ini");
+        WritePrivateProfileStringA("GUI", "MouseView", std::to_string(mouse_view).c_str(), ".\\config.ini");
     };
 
     int edit_dpi = 1300;
@@ -602,7 +674,7 @@ int VulkanGui::run() {
         tray_.pump_messages();
         if (done) break;
 
-        if (GetTickCount() - last_poll > 3000) {
+        if (GetTickCount() - last_poll > 10000) {
             last_poll = GetTickCount();
             auto new_bat = dev_.get_battery();
             if (new_bat.valid) {
@@ -822,7 +894,7 @@ int VulkanGui::run() {
                         ImGui::Dummy(ImVec2(bw, 42.0f));
 
                         auto apply_hw_binds = [&]() {
-                            remapper.save("bindings.ini");
+                            remapper.save(".\\bindings.ini");
                             int hw_slot = ButtonRemapper::ui_id_to_hw_slot(selected_btn);
                             if (dev_.write_onboard_profile0_single_button(hw_slot, remapper.encode_single_button(selected_btn))) {
                                 hw_onboard = dev_.get_onboard_mode();
@@ -837,8 +909,15 @@ int VulkanGui::run() {
 
                         std::string cap_lbl = capturing_key ? "Appuyez sur une touche..." : "pick key bind";
                         float avail_w = ImGui::GetContentRegionAvail().x;
-                        if (menu::ui::StyledButton("##bind_key_cap", cap_lbl.c_str(), ImVec2(avail_w - 68.0f, 28.0f), capturing_key)) {
+                        if (menu::ui::StyledButton("##bind_key_cap", cap_lbl.c_str(), ImVec2(avail_w - 154.0f, 28.0f), capturing_key)) {
                             capturing_key = !capturing_key;
+                        }
+                        ImGui::SameLine(0.0f, 6.0f);
+                        bool is_dis = (remapper.get_binding(selected_btn).type == BindType::Disabled);
+                        if (menu::ui::StyledButton("##bind_disable", "Desactiver", ImVec2(80.0f, 28.0f), is_dis, true)) {
+                            remapper.set_binding(selected_btn, { BindType::Disabled, 0 });
+                            apply_hw_binds();
+                            capturing_key = false;
                         }
                         ImGui::SameLine(0.0f, 6.0f);
                         bool is_def = (remapper.get_binding(selected_btn).type == BindType::Default);
@@ -1078,20 +1157,43 @@ int VulkanGui::run() {
                     menu::ui::SubtleSeparator(8.0f);
                     g_polling_meter.update();
                     ImGui::PushFont(menu::ui::GetFonts().bold);
-                    ImGui::Text("Testeur Polling Rate (Live)");
+                    ImGui::Text("Testeur Polling Rate (10s, 2s prep ignorees)");
                     ImGui::PopFont();
-                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.accentHover),
-                        "Live: %.0f Hz   |   Pic: %.0f Hz   |   Moy: %.0f Hz",
-                        g_polling_meter.current_hz, g_polling_meter.peak_hz, g_polling_meter.avg_hz);
-                    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 70.0f);
-                    if (menu::ui::StyledButton("##poll_reset", "Reset", ImVec2(70.0f, 24.0f))) {
-                        g_polling_meter.reset();
+
+                    const bool is_run = g_polling_meter.is_running();
+                    if (menu::ui::StyledButton("##poll_toggle", is_run ? "Arreter" : "Demarrer Test (10s)", ImVec2(170.0f, 26.0f), !is_run, is_run)) {
+                        if (is_run) g_polling_meter.stop();
+                        else g_polling_meter.start();
+                    }
+                    ImGui::SameLine(0.0f, 10.0f);
+                    if (g_polling_meter.state == PollingRateMeter::State::Warmup) {
+                        double rem_w = (std::max)(0.0, PollingRateMeter::kWarmupSec - g_polling_meter.elapsed_sec);
+                        ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.20f, 1.0f),
+                            "Preparation... %.1fs (bougez la souris en cercle)", rem_w);
+                    } else if (g_polling_meter.state == PollingRateMeter::State::Measuring) {
+                        double rem_m = (std::max)(0.0, (PollingRateMeter::kWarmupSec + PollingRateMeter::kMeasureSec) - g_polling_meter.elapsed_sec);
+                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.accentHover),
+                            "Mesure %.1fs | Live: %.0f Hz | Moy: %.0f Hz | Pic: %.0f Hz",
+                            rem_m, g_polling_meter.current_hz, g_polling_meter.avg_hz, g_polling_meter.peak_hz);
+                    } else if (g_polling_meter.state == PollingRateMeter::State::Done) {
+                        ImGui::TextColored(ImVec4(0.23f, 0.82f, 0.44f, 1.0f),
+                            "Resultat: Moy %.0f Hz | Pic %.0f Hz (%llu echantillons)",
+                            g_polling_meter.avg_hz, g_polling_meter.peak_hz,
+                            static_cast<unsigned long long>(g_polling_meter.total_events));
+                    } else {
+                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim),
+                            "Cliquez Demarrer puis bougez la souris en cercle pendant 10s.");
+                    }
+
+                    if (is_run) {
+                        float prog = static_cast<float>(g_polling_meter.elapsed_sec / (PollingRateMeter::kWarmupSec + PollingRateMeter::kMeasureSec));
+                        ImGui::ProgressBar((std::min)(1.0f, prog), ImVec2(-1.0f, 6.0f), "");
                     }
                     float max_plot = (std::max)(1200.0f, g_polling_meter.peak_hz * 1.15f);
                     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.08f, 0.08f, 0.11f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_PlotLines, ImGui::ColorConvertU32ToFloat4(theme.accent));
                     ImGui::PlotLines("##poll_plot", g_polling_meter.history, PollingRateMeter::kHist, 0,
-                        "Bougez la souris en cercle pour mesurer le polling rate", 0.0f, max_plot, ImVec2(-1.0f, 58.0f));
+                        nullptr, 0.0f, max_plot, ImVec2(-1.0f, 52.0f));
                     ImGui::PopStyleColor(2);
                 }
                 ImGui::EndChild();
@@ -1111,7 +1213,7 @@ int VulkanGui::run() {
                             selected_macro = nidx;
                             std::snprintf(macro_name_buf, sizeof(macro_name_buf), "%s", mlist[nidx].name.c_str());
                             macro_eng.sync_snapshot();
-                            macro_eng.save("macros.ini");
+                            macro_eng.save(".\\macros.ini");
                         }
                     }
                     menu::ui::SubtleSeparator(6.0f);
@@ -1136,19 +1238,19 @@ int VulkanGui::run() {
                         if (menu::ui::StyledInputText("##med_name", "Nom", macro_name_buf, sizeof(macro_name_buf))) {
                             cur_m.name = macro_name_buf;
                             macro_eng.sync_snapshot();
-                            macro_eng.save("macros.ini");
+                            macro_eng.save(".\\macros.ini");
                         }
                         ImGui::SameLine(0.0f, 10.0f);
                         const char* macro_types[] = { "Une fois (No Repeat)", "Maintenir (Hold)", "Bascule (Toggle)" };
                         ImGui::SetNextItemWidth(175.0f);
                         if (ImGui::Combo("##med_type", &cur_m.type, macro_types, 3)) {
                             macro_eng.sync_snapshot();
-                            macro_eng.save("macros.ini");
+                            macro_eng.save(".\\macros.ini");
                         }
                         ImGui::SameLine(ImGui::GetContentRegionAvail().x - 210.0f);
                         if (menu::ui::ToggleSwitch("##adv_del", "advanced delay / press hold", &cur_m.advanced_delay)) {
                             macro_eng.sync_snapshot();
-                            macro_eng.save("macros.ini");
+                            macro_eng.save(".\\macros.ini");
                         }
                         menu::ui::SubtleSeparator(6.0f);
 
@@ -1157,7 +1259,7 @@ int VulkanGui::run() {
                             if (!rec.empty()) {
                                 cur_m.events.insert(cur_m.events.end(), rec.begin(), rec.end());
                                 macro_eng.sync_snapshot();
-                                macro_eng.save("macros.ini");
+                                macro_eng.save(".\\macros.ini");
                             }
                             if (menu::ui::StyledButton("##stop_rec", "STOP RECORDING (cliquez pour arreter)", ImVec2(320.0f, 34.0f), true, true)) {
                                 macro_eng.stop_recording();
@@ -1177,7 +1279,7 @@ int VulkanGui::run() {
                                         cur_m.events.push_back({ MacroEvent::Kind::Delay, 0, 20 });
                                         cur_m.events.push_back({ MacroEvent::Kind::KeyUp, static_cast<uint16_t>(k), 0 });
                                         macro_eng.sync_snapshot();
-                                        macro_eng.save("macros.ini");
+                                        macro_eng.save(".\\macros.ini");
                                     }
                                     macro_add_key_capturing = false;
                                     break;
@@ -1188,10 +1290,15 @@ int VulkanGui::run() {
                                 open_macro_add_popup = true;
                             }
                             ImGui::SameLine(0.0f, 10.0f);
+                            if (menu::ui::StyledButton("##macro_test_btn", "Tester Macro", ImVec2(120.0f, 34.0f))) {
+                                macro_eng.sync_snapshot();
+                                macro_eng.test_macro(selected_macro);
+                            }
+                            ImGui::SameLine(0.0f, 10.0f);
                             if (menu::ui::StyledButton("##macro_clr_ev", "Vider", ImVec2(80.0f, 34.0f), false, true)) {
                                 cur_m.events.clear();
                                 macro_eng.sync_snapshot();
-                                macro_eng.save("macros.ini");
+                                macro_eng.save(".\\macros.ini");
                             }
                         }
 
@@ -1217,7 +1324,7 @@ int VulkanGui::run() {
                             if (ImGui::Selectable("add delay")) {
                                 cur_m.events.push_back({ MacroEvent::Kind::Delay, 0, macro_delay_ms });
                                 macro_eng.sync_snapshot();
-                                macro_eng.save("macros.ini");
+                                macro_eng.save(".\\macros.ini");
                                 ImGui::CloseCurrentPopup();
                             }
                             ImGui::EndPopup();
@@ -1254,7 +1361,7 @@ int VulkanGui::run() {
                                 if (del_idx >= 0) {
                                     cur_m.events.erase(cur_m.events.begin() + del_idx);
                                     macro_eng.sync_snapshot();
-                                    macro_eng.save("macros.ini");
+                                    macro_eng.save(".\\macros.ini");
                                 }
                             }
                         }
@@ -1278,10 +1385,10 @@ int VulkanGui::run() {
                     ImGui::Spacing();
                     if (menu::ui::StyledButton("##factory_reset_btn", "Reset Usine Souris (ROM -> Profil 0)", ImVec2(280.0f, 30.0f), false, true)) {
                         if (dev_.factory_reset_onboard_profile0()) {
-                            DeleteFileA("bindings.ini");
+                            DeleteFileA(".\\bindings.ini");
                             if (auto tbl = dev_.read_onboard_profile0_buttons()) {
                                 remapper.sync_from_hw_table(*tbl);
-                                remapper.save("bindings.ini");
+                                remapper.save(".\\bindings.ini");
                             }
                             refresh_hw();
                             write_status = "Souris reinitialisee aux parametres d'usine (ROM).";
@@ -1356,7 +1463,7 @@ int VulkanGui::run() {
                     }
                     ImGui::SameLine(0.0f, 10.0f);
                     if (menu::ui::StyledButton("##ov_save", "Sauvegarder & Appliquer", ImVec2(-1.0f, 30.0f), true)) {
-                        pm_.save_overlay_config("config.ini", ov_cfg_);
+                        pm_.save_overlay_config(".\\config.ini", ov_cfg_);
                         tray_.apply_config(ov_cfg_);
                     }
                 }
@@ -1423,6 +1530,11 @@ int VulkanGui::run() {
                     if (menu::ui::StyledButton("##dbg_clr", "Clear Log", ImVec2(110.0f, 26.0f), false, true)) {
                         Logger::clear();
                     }
+                    ImGui::SameLine(0.0f, 12.0f);
+                    bool hid_raw = Logger::is_hid_raw_enabled();
+                    if (menu::ui::ToggleSwitch("##dbg_hidraw", "Logs HID_RAW", &hid_raw)) {
+                        Logger::set_hid_raw_enabled(hid_raw);
+                    }
                 }
                 ImGui::EndChild();
                 ImGui::PopStyleColor();
@@ -1458,8 +1570,8 @@ int VulkanGui::run() {
         int ew = exit_rc.right - exit_rc.left;
         int eh = exit_rc.bottom - exit_rc.top;
         if (ew >= 720 && eh >= 480) {
-            WritePrivateProfileStringA("GUI", "WinW", std::to_string(ew).c_str(), "config.ini");
-            WritePrivateProfileStringA("GUI", "WinH", std::to_string(eh).c_str(), "config.ini");
+            WritePrivateProfileStringA("GUI", "WinW", std::to_string(ew).c_str(), ".\\config.ini");
+            WritePrivateProfileStringA("GUI", "WinH", std::to_string(eh).c_str(), ".\\config.ini");
         }
     }
     save_gui_state();

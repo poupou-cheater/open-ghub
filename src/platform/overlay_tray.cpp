@@ -77,18 +77,19 @@ HICON OverlayTray::create_battery_hicon(uint8_t pct, bool charging, bool show_pc
         if (pct == 0) fw = 0;
         fill_rect(5, 11, 5 + fw, 21, fill_argb);
     } else {
-        // Crisp percentage text in tray icon
+        // Large, high-contrast percentage text filling the 32x32 tray icon
         HGDIOBJ old_bmp = SelectObject(mem_dc, color_bmp);
-        HFONT font = CreateFontA(pct >= 100 ? 18 : 22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        int font_h = (pct >= 100) ? -22 : -32;
+        HFONT font = CreateFontA(font_h, 0, 0, 0, FW_BLACK, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY,
-            DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+            DEFAULT_PITCH | FF_SWISS, "Arial Narrow");
         HGDIOBJ old_font = SelectObject(mem_dc, font);
         SetBkMode(mem_dc, TRANSPARENT);
         SetTextColor(mem_dc, text_col);
         char txt[8]{};
         std::snprintf(txt, sizeof(txt), "%u", pct);
-        RECT trc{ 0, 0, W, H };
-        DrawTextA(mem_dc, txt, -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        RECT trc{ -2, -2, W + 2, H + 2 };
+        DrawTextA(mem_dc, txt, -1, &trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
         SelectObject(mem_dc, old_font);
         DeleteObject(font);
         SelectObject(mem_dc, old_bmp);

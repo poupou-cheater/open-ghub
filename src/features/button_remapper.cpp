@@ -131,19 +131,28 @@ std::string ButtonRemapper::short_binding_label(int btn_id) const {
     return "default";
 }
 
+static std::string resolve_ini(const std::string& path) {
+    if (path.find('\\') == std::string::npos && path.find('/') == std::string::npos) {
+        return ".\\" + path;
+    }
+    return path;
+}
+
 void ButtonRemapper::load(const std::string& path) {
+    const std::string p = resolve_ini(path);
     for (int i = 0; i < kButtonCount; ++i) {
         std::string sec = "Btn" + std::to_string(i);
-        bindings_[i].type = static_cast<BindType>(GetPrivateProfileIntA(sec.c_str(), "Type", 0, path.c_str()));
-        bindings_[i].vk = static_cast<uint16_t>(GetPrivateProfileIntA(sec.c_str(), "VK", 0, path.c_str()));
+        bindings_[i].type = static_cast<BindType>(GetPrivateProfileIntA(sec.c_str(), "Type", 0, p.c_str()));
+        bindings_[i].vk = static_cast<uint16_t>(GetPrivateProfileIntA(sec.c_str(), "VK", 0, p.c_str()));
     }
 }
 
 void ButtonRemapper::save(const std::string& path) const {
+    const std::string p = resolve_ini(path);
     for (int i = 0; i < kButtonCount; ++i) {
         std::string sec = "Btn" + std::to_string(i);
-        WritePrivateProfileStringA(sec.c_str(), "Type", std::to_string(static_cast<int>(bindings_[i].type)).c_str(), path.c_str());
-        WritePrivateProfileStringA(sec.c_str(), "VK", std::to_string(bindings_[i].vk).c_str(), path.c_str());
+        WritePrivateProfileStringA(sec.c_str(), "Type", std::to_string(static_cast<int>(bindings_[i].type)).c_str(), p.c_str());
+        WritePrivateProfileStringA(sec.c_str(), "VK", std::to_string(bindings_[i].vk).c_str(), p.c_str());
     }
 }
 
@@ -313,13 +322,13 @@ static constexpr std::array<std::array<uint8_t, 4>, 11> kRomDefaults = {{
     { 0x80, 0x01, 0x00, 0x08 }, // 3: G4  (ui id 9)
     { 0x90, 0x07, 0x00, 0x00 }, // 4: SHIFT (ui id 10)
     { 0x80, 0x01, 0x00, 0x10 }, // 5: G5  (ui id 8)
-    { 0x90, 0x01, 0x00, 0x00 }, // 6: G7  (ui id 6)
-    { 0x90, 0x02, 0x00, 0x00 }, // 7: G8  (ui id 5)
+    { 0x90, 0x01, 0x00, 0x00 }, // 6: WL  (ui id 3) - Tilt Left
+    { 0x90, 0x02, 0x00, 0x00 }, // 7: WR  (ui id 4) - Tilt Right
     { 0x90, 0x0A, 0x00, 0x00 }, // 8: G9  (ui id 7)
-    { 0x90, 0x03, 0x00, 0x00 }, // 9: WL  (ui id 3)
-    { 0x90, 0x04, 0x00, 0x00 }, // 10: WR (ui id 4)
+    { 0x90, 0x03, 0x00, 0x00 }, // 9: G8  (ui id 5) - DPI -
+    { 0x90, 0x04, 0x00, 0x00 }, // 10: G7 (ui id 6) - DPI +
 }};
-static constexpr int kSlotToUiId[11] = { 0, 1, 2, 9, 10, 8, 6, 5, 7, 3, 4 };
+static constexpr int kSlotToUiId[11] = { 0, 1, 2, 9, 10, 8, 3, 4, 7, 5, 6 };
 
 std::array<std::array<uint8_t, 4>, 11> ButtonRemapper::build_hw_button_table() const {
     std::array<std::array<uint8_t, 4>, 11> tbl = kRomDefaults;
@@ -334,8 +343,8 @@ std::array<std::array<uint8_t, 4>, 11> ButtonRemapper::build_hw_button_table() c
         case BindType::Undo:        tbl[slot] = { 0x80, 0x02, 0x01, vk_to_hid('Z') }; break;
         case BindType::AltTab:      tbl[slot] = { 0x80, 0x02, 0x04, 0x2B }; break;
         case BindType::ShowDesktop: tbl[slot] = { 0x80, 0x02, 0x08, vk_to_hid('D') }; break;
-        case BindType::DpiUp:       tbl[slot] = { 0x90, 0x02, 0x00, 0x00 }; break;
-        case BindType::DpiDown:     tbl[slot] = { 0x90, 0x01, 0x00, 0x00 }; break;
+        case BindType::DpiUp:       tbl[slot] = { 0x90, 0x04, 0x00, 0x00 }; break;
+        case BindType::DpiDown:     tbl[slot] = { 0x90, 0x03, 0x00, 0x00 }; break;
         case BindType::Macro:       tbl[slot] = { 0x80, 0x02, 0x00, static_cast<uint8_t>(0x68 + (b.vk % 10)) }; break; // F13..F22 -> MacroEngine hook
         case BindType::Key: {
             uint16_t cons = 0;
@@ -381,9 +390,9 @@ void ButtonRemapper::sync_from_hw_table(const std::array<std::array<uint8_t, 4>,
             bindings_[ui_id] = { BindType::Default, 0 };
         } else if (e[0] == 0x80 && e[1] == 0x00) {
             bindings_[ui_id] = { BindType::Disabled, 0 };
-        } else if (e[0] == 0x90 && e[1] == 0x02) {
+        } else if (e[0] == 0x90 && e[1] == 0x04) {
             bindings_[ui_id] = { BindType::DpiUp, 0 };
-        } else if (e[0] == 0x90 && e[1] == 0x01) {
+        } else if (e[0] == 0x90 && e[1] == 0x03) {
             bindings_[ui_id] = { BindType::DpiDown, 0 };
         } else if (e[0] == 0x00 && e[1] >= 0x06 && e[1] <= 0x0F) {
             bindings_[ui_id] = { BindType::Macro, static_cast<uint16_t>(e[1] - 0x06) };

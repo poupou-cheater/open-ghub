@@ -52,6 +52,7 @@ public:
     void stop_recording();
     bool is_recording() const { return recording_.load(); }
     std::vector<MacroEvent> take_recorded_events();
+    void test_macro(int slot);
 
     static void play(const std::vector<MacroStep>& steps);
 

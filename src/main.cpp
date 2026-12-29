@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
 
     om::ProfileManager pm;
     pm.load_all("profiles");
-    om::OverlayConfig ov_cfg = pm.load_overlay_config("config.ini");
+    om::OverlayConfig ov_cfg = pm.load_overlay_config(".\\config.ini");
 
     om::OverlayTray tray;
     tray.init(ov_cfg);

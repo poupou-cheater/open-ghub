@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdio>
 #include <deque>
 #include <mutex>
@@ -11,6 +12,13 @@ enum class LogLevel { Info, Warn, Error, Debug };
 
 class Logger {
 public:
+    static void set_hid_raw_enabled(bool enabled) {
+        hid_raw_enabled_.store(enabled, std::memory_order_relaxed);
+    }
+    static bool is_hid_raw_enabled() {
+        return hid_raw_enabled_.load(std::memory_order_relaxed);
+    }
+
     static void log(LogLevel lvl, const char* tag, const std::string& msg) {
         std::lock_guard<std::mutex> lock(mutex_());
         const char* prefix = "[INFO]";
@@ -20,7 +28,9 @@ public:
 
         std::string line = std::string(prefix) + " [" + tag + "] " + msg;
         std::fprintf(stderr, "%s\n", line.c_str());
-        std::fflush(stderr);
+        if (lvl == LogLevel::Warn || lvl == LogLevel::Error) {
+            std::fflush(stderr);
+        }
 
         auto& buf = buffer_();
         buf.push_back(std::move(line));
@@ -30,6 +40,7 @@ public:
     }
 
     static void hid_hex(const char* dir, const uint8_t* data, size_t len) {
+        if (!hid_raw_enabled_.load(std::memory_order_relaxed)) return;
         std::string hex;
         hex.reserve(len * 3 + 16);
         char tmp[8]{};
@@ -58,6 +69,7 @@ public:
     static void debug(const char* tag, const std::string& msg) { log(LogLevel::Debug, tag, msg); }
 
 private:
+    static inline std::atomic<bool> hid_raw_enabled_{ false };
     static std::mutex& mutex_() {
         static std::mutex mtx;
         return mtx;
