@@ -661,6 +661,10 @@ int VulkanGui::run(bool start_minimized) {
     auto& macro_eng = MacroEngine::instance();
     macro_eng.load(".\\macros.ini");
     macro_eng.install_hook();
+    if (!dev_.is_connected() && dev_.is_passthrough_only()) {
+        remapper.install_hook(nullptr);
+        Logger::info("GUI", "Passthrough mode active: WH_MOUSE_LL software remapper enabled");
+    }
 
     int selected_macro = 0;
     char macro_name_buf[48] = "Macro 1";
@@ -963,6 +967,11 @@ int VulkanGui::run(bool start_minimized) {
 
                         auto apply_hw_binds = [&]() {
                             remapper.save(".\\bindings.ini");
+                            if (!dev_.is_connected()) {
+                                write_status = "Bind actif en mode Passthrough (logiciel)";
+                                Logger::info("GUI", "Bind saved & active in Passthrough mode (software hook)");
+                                return;
+                            }
                             int hw_slot = ButtonRemapper::ui_id_to_hw_slot(selected_btn);
                             if (dev_.write_onboard_profile0_single_button(hw_slot, remapper.encode_single_button(selected_btn))) {
                                 hw_onboard = dev_.get_onboard_mode();
@@ -1920,6 +1929,7 @@ int VulkanGui::run(bool start_minimized) {
         }
     }
     save_gui_state();
+    remapper.uninstall_hook();
     macro_eng.uninstall_hook();
     vkDeviceWaitIdle(g_Device);
     if (g502x_tex.ds) ImGui_ImplVulkan_RemoveTexture(g502x_tex.ds);

@@ -114,44 +114,81 @@ void WinHidDevice::close() {
 }
 
 bool WinHidDevice::write_report(const uint8_t* data, size_t len) {
-    if (!is_open()) return false;
+    last_error_ = 0;
+    if (!is_open()) {
+        last_error_ = ERROR_INVALID_HANDLE;
+        return false;
+    }
 
     OVERLAPPED ov{};
     ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
-    if (!ov.hEvent) return false;
+    if (!ov.hEvent) {
+        last_error_ = GetLastError();
+        return false;
+    }
 
     DWORD written = 0;
     BOOL ok = WriteFile(handle_, data, static_cast<DWORD>(len), &written, &ov);
-    if (!ok && GetLastError() == ERROR_IO_PENDING) {
-        DWORD wait = WaitForSingleObject(ov.hEvent, 500);
-        if (wait == WAIT_OBJECT_0) {
-            ok = GetOverlappedResult(handle_, &ov, &written, FALSE);
+    if (!ok) {
+        DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+            DWORD wait = WaitForSingleObject(ov.hEvent, 500);
+            if (wait == WAIT_OBJECT_0) {
+                ok = GetOverlappedResult(handle_, &ov, &written, FALSE);
+                if (!ok) {
+                    last_error_ = GetLastError();
+                }
+            } else {
+                last_error_ = ERROR_TIMEOUT;
+                CancelIoEx(handle_, &ov);
+                WaitForSingleObject(ov.hEvent, 100);
+                ok = FALSE;
+            }
         } else {
-            CancelIo(handle_);
-            ok = FALSE;
+            last_error_ = err;
         }
     }
     CloseHandle(ov.hEvent);
+    if (ok && written != len && last_error_ == 0) {
+        last_error_ = ERROR_WRITE_FAULT;
+    }
     return ok && written == len;
 }
 
 bool WinHidDevice::read_report(uint8_t* buf, size_t buf_len, size_t& out_len, uint32_t timeout_ms) {
     out_len = 0;
-    if (!is_open()) return false;
+    last_error_ = 0;
+    if (!is_open()) {
+        last_error_ = ERROR_INVALID_HANDLE;
+        return false;
+    }
 
     OVERLAPPED ov{};
     ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
-    if (!ov.hEvent) return false;
+    if (!ov.hEvent) {
+        last_error_ = GetLastError();
+        return false;
+    }
 
     DWORD read_bytes = 0;
     BOOL ok = ReadFile(handle_, buf, static_cast<DWORD>(buf_len), &read_bytes, &ov);
-    if (!ok && GetLastError() == ERROR_IO_PENDING) {
-        DWORD wait = WaitForSingleObject(ov.hEvent, timeout_ms);
-        if (wait == WAIT_OBJECT_0) {
-            ok = GetOverlappedResult(handle_, &ov, &read_bytes, FALSE);
+    if (!ok) {
+        DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+            DWORD wait = WaitForSingleObject(ov.hEvent, timeout_ms);
+            if (wait == WAIT_OBJECT_0) {
+                ok = GetOverlappedResult(handle_, &ov, &read_bytes, FALSE);
+                if (!ok) {
+                    last_error_ = GetLastError();
+                }
+            } else {
+                last_error_ = ERROR_TIMEOUT;
+                CancelIoEx(handle_, &ov);
+                WaitForSingleObject(ov.hEvent, 100);
+                ok = FALSE;
+            }
         } else {
-            CancelIo(handle_);
-            ok = FALSE;
+            last_error_ = err;
         }
     }
     CloseHandle(ov.hEvent);

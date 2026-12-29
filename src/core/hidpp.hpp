@@ -55,6 +55,7 @@ public:
     bool connect_first_mouse();
     void disconnect();
     bool is_connected() const { return hid_.is_open() && device_index_ != 0; }
+    bool is_passthrough_only() const { return passthrough_only_; }
 
     uint16_t product_id() const { return product_id_; }
     const std::string& product_name() const { return product_name_; }
@@ -107,10 +108,14 @@ private:
         const std::vector<uint8_t>& params,
         std::vector<uint8_t>& out_params);
 
+    bool reconnect_unlocked();
     void discover_features();
 
     WinHidDevice hid_;
-    mutable std::mutex io_mtx_;
+    mutable std::recursive_mutex io_mtx_;
+    bool connecting_ = false;
+    bool passthrough_only_ = false;
+    uint64_t last_reconnect_ms_ = 0;
     bool spy_active_ = false;
     uint8_t spy_feature_idx_ = 0;
     uint16_t product_id_ = 0;

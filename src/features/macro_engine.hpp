@@ -55,6 +55,7 @@ public:
     bool is_recording() const { return recording_.load(); }
     std::vector<MacroEvent> take_recorded_events();
     void test_macro(int slot);
+    void trigger_macro_slot(int slot, bool is_down) { trigger_slot(slot, is_down); }
     bool is_hook_installed() const { return hook_ != nullptr; }
     std::string last_trigger_status() const;
 

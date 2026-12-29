@@ -7,7 +7,11 @@
 namespace om {
 
 bool HidppDevice::connect_first_mouse() {
+    std::lock_guard<std::recursive_mutex> lock(io_mtx_);
     disconnect();
+    connecting_ = true;
+    auto reset_connecting = [&]() { connecting_ = false; };
+
     auto devices = WinHidDevice::enumerate_logitech();
     Logger::info("HID++", "Found " + std::to_string(devices.size()) + " Logitech HID interfaces");
 
@@ -23,7 +27,13 @@ bool HidppDevice::connect_first_mouse() {
     });
 
     for (const auto& d : candidates_if) {
-        if (!hid_.open(d.path)) continue;
+        if (!hid_.open(d.path)) {
+            std::ostringstream ss;
+            ss << "open failed PID=0x" << std::hex << d.product_id << " usage=0x" << d.usage
+               << std::dec << " err=" << GetLastError();
+            Logger::warn("HID++", ss.str());
+            continue;
+        }
 
         const bool is_receiver = ((d.product_id & 0xFF00) == 0xC500);
         const uint8_t rx_order[7]  = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0xFF };
@@ -42,6 +52,13 @@ bool HidppDevice::connect_first_mouse() {
             if (!ok && d.usage != 0x0001 && d.usage != 0x0002) {
                 ok = send_and_recv(0x10, 0x00, 0x01, { 0x00, 0x00, 0xAA }, out);
             }
+            if (!ok && i == 0) {
+                std::ostringstream ss;
+                ss << "ping failed PID=0x" << std::hex << d.product_id << " usage=0x" << d.usage
+                   << " rid=0x" << static_cast<int>(rid) << std::dec
+                   << " idx=" << static_cast<int>(idx) << " last_err=" << hid_.last_error();
+                Logger::warn("HID++", ss.str());
+            }
             if (ok) {
                 product_id_ = d.product_id;
                 product_name_ = d.product_name;
@@ -53,6 +70,7 @@ bool HidppDevice::connect_first_mouse() {
                     std::vector<uint8_t> spy_out;
                     send_and_recv(0x11, *spy_idx, 0x02, {}, spy_out);
                 }
+                reset_connecting();
                 return true;
             }
         }
@@ -60,15 +78,44 @@ bool HidppDevice::connect_first_mouse() {
     }
 
     device_index_ = 0;
+    if (!candidates_if.empty()) {
+        passthrough_only_ = true;
+        product_id_ = candidates_if[0].product_id;
+        product_name_ = candidates_if[0].product_name.empty()
+            ? "Logitech USB (Passthrough)"
+            : (candidates_if[0].product_name + " (Passthrough)");
+        Logger::info("HID++", "Detected Logitech USB device in Passthrough mode (HID++ unavailable)");
+    }
+    reset_connecting();
     return false;
 }
 
+bool HidppDevice::reconnect_unlocked() {
+    if (connecting_) return false;
+    uint64_t now = GetTickCount64();
+    if (now - last_reconnect_ms_ < 2000) return false;
+    last_reconnect_ms_ = now;
+    Logger::warn("HID++", "Attempting automatic HID++ reconnect...");
+    return connect_first_mouse();
+}
+
 void HidppDevice::disconnect() {
+    std::lock_guard<std::recursive_mutex> lock(io_mtx_);
     spy_active_ = false;
     spy_feature_idx_ = 0;
+    passthrough_only_ = false;
     hid_.close();
     device_index_ = 0;
     feature_map_.clear();
+}
+
+static bool is_fatal_hid_error(DWORD err) {
+    return err == ERROR_DEVICE_NOT_CONNECTED ||
+           err == ERROR_GEN_FAILURE ||
+           err == ERROR_INVALID_HANDLE ||
+           err == ERROR_BAD_COMMAND ||
+           err == ERROR_OPERATION_ABORTED ||
+           err == ERROR_ACCESS_DENIED;
 }
 
 bool HidppDevice::send_and_recv(
@@ -77,8 +124,12 @@ bool HidppDevice::send_and_recv(
     uint8_t func_id,
     const std::vector<uint8_t>& params,
     std::vector<uint8_t>& out_params) {
-    std::lock_guard<std::mutex> lock(io_mtx_);
-    if (!hid_.is_open()) return false;
+    std::lock_guard<std::recursive_mutex> lock(io_mtx_);
+    if (!hid_.is_open()) {
+        if (connecting_ || !reconnect_unlocked() || !hid_.is_open()) {
+            return false;
+        }
+    }
 
     const size_t report_len = (report_id == 0x10) ? 7 : 20;
     std::vector<uint8_t> pkt(report_len, 0);
@@ -94,8 +145,18 @@ bool HidppDevice::send_and_recv(
 
     Logger::hid_hex("TX", pkt.data(), pkt.size());
     if (!hid_.write_report(pkt.data(), pkt.size())) {
-        Logger::warn("HID++", "write_report failed");
-        return false;
+        DWORD err = hid_.last_error();
+        Logger::warn("HID++", "write_report failed (err=" + std::to_string(err) + ")");
+        if (!connecting_ && is_fatal_hid_error(err) && reconnect_unlocked()) {
+            pkt[1] = device_index_;
+            Logger::hid_hex("TX", pkt.data(), pkt.size());
+            if (!hid_.write_report(pkt.data(), pkt.size())) {
+                Logger::warn("HID++", "write_report failed after reconnect (err=" + std::to_string(hid_.last_error()) + ")");
+                return false;
+            }
+        } else {
+            return false;
+        }
     }
 
     uint8_t rbuf[256]{};
@@ -159,6 +220,7 @@ void HidppDevice::discover_features() {
 }
 
 std::string HidppDevice::get_device_name() {
+    if (!hid_.is_open() && passthrough_only_) return product_name_;
     auto idx = get_feature_index(0x0005); // DeviceTypeAndName
     if (!idx) return product_name_;
     std::vector<uint8_t> out;
@@ -569,7 +631,7 @@ bool HidppDevice::stop_button_spy() {
 
 std::optional<uint16_t> HidppDevice::poll_button_spy_mask() {
     if (!spy_active_ || spy_feature_idx_ == 0) return std::nullopt;
-    std::lock_guard<std::mutex> lock(io_mtx_);
+    std::lock_guard<std::recursive_mutex> lock(io_mtx_);
     if (!hid_.is_open()) return std::nullopt;
 
     uint8_t rbuf[256]{};

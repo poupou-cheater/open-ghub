@@ -31,12 +31,14 @@ public:
 
     bool write_report(const uint8_t* data, size_t len);
     bool read_report(uint8_t* buf, size_t buf_len, size_t& out_len, uint32_t timeout_ms = 500);
+    DWORD last_error() const { return last_error_; }
 
     const std::string& path() const { return path_; }
 
 private:
     HANDLE handle_ = INVALID_HANDLE_VALUE;
     std::string path_;
+    DWORD last_error_ = 0;
 };
 
 } // namespace om

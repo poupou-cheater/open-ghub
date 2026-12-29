@@ -55,27 +55,33 @@ int main(int argc, char** argv) {
     }
 
     om::HidppDevice mouse;
-    if (!mouse.connect_first_mouse()) {
-        om::Logger::error("Main", "No Logitech HID++ mouse found or failed to open.");
-        return 1;
+    const bool connected = mouse.connect_first_mouse();
+    if (!connected) {
+        if (cli_mode) {
+            om::Logger::error("Main", "No Logitech HID++ mouse found or failed to open.");
+            return 1;
+        }
+        om::Logger::warn("Main", "No Logitech HID++ mouse found at startup; opening GUI in disconnected mode.");
     }
 
-    std::string dev_name = mouse.get_device_name();
-    auto bat = mouse.get_battery();
-    auto dpi = mouse.get_dpi();
-    auto hz = mouse.get_report_rate_hz();
+    std::string dev_name = connected ? mouse.get_device_name() : "Disconnected";
+    om::BatteryStatus bat = connected ? mouse.get_battery() : om::BatteryStatus{};
+    std::optional<uint16_t> dpi = connected ? mouse.get_dpi() : std::nullopt;
+    std::optional<uint16_t> hz = connected ? mouse.get_report_rate_hz() : std::nullopt;
 
-    std::cout << "=== Open Mouse Probe ===" << std::endl;
-    std::cout << "Device: " << dev_name << " (PID=0x" << std::hex << mouse.product_id() << std::dec
-              << ", DevIdx=" << static_cast<int>(mouse.device_index()) << ")" << std::endl;
-    std::cout << "Battery: " << (bat.valid ? std::to_string(bat.percentage) + "%" : "N/A")
-              << (bat.charging ? " (Charging)" : "") << std::endl;
-    std::cout << "DPI: " << (dpi ? std::to_string(*dpi) : "N/A") << std::endl;
-    std::cout << "Polling Rate: " << (hz ? std::to_string(*hz) + " Hz" : "N/A") << std::endl;
-    std::cout << "Discovered HID++ 2.0 Features (" << mouse.features().size() << "):" << std::endl;
-    for (const auto& [fid, fidx] : mouse.features()) {
-        std::cout << "  0x" << std::hex << std::setw(4) << std::setfill('0') << fid
-                  << " -> idx " << std::dec << static_cast<int>(fidx) << std::endl;
+    if (connected) {
+        std::cout << "=== Open Mouse Probe ===" << std::endl;
+        std::cout << "Device: " << dev_name << " (PID=0x" << std::hex << mouse.product_id() << std::dec
+                  << ", DevIdx=" << static_cast<int>(mouse.device_index()) << ")" << std::endl;
+        std::cout << "Battery: " << (bat.valid ? std::to_string(bat.percentage) + "%" : "N/A")
+                  << (bat.charging ? " (Charging)" : "") << std::endl;
+        std::cout << "DPI: " << (dpi ? std::to_string(*dpi) : "N/A") << std::endl;
+        std::cout << "Polling Rate: " << (hz ? std::to_string(*hz) + " Hz" : "N/A") << std::endl;
+        std::cout << "Discovered HID++ 2.0 Features (" << mouse.features().size() << "):" << std::endl;
+        for (const auto& [fid, fidx] : mouse.features()) {
+            std::cout << "  0x" << std::hex << std::setw(4) << std::setfill('0') << fid
+                      << " -> idx " << std::dec << static_cast<int>(fidx) << std::endl;
+        }
     }
 
     if (test_hw) {

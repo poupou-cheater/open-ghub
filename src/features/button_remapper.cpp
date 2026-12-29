@@ -1,4 +1,5 @@
 #include "features/button_remapper.hpp"
+#include "features/macro_engine.hpp"
 #include "utils/logger.hpp"
 #include <windows.h>
 #include <cstdio>
@@ -198,6 +199,10 @@ bool ButtonRemapper::trigger_button(int btn_id, bool is_down, bool is_up, bool i
     if (b.type == BindType::Key && b.vk != 0) {
         if (is_down) send_key_event(b.vk, true);
         if (is_up || is_hwheel) send_key_event(b.vk, false);
+    } else if (b.type == BindType::Macro) {
+        if (is_down || is_up) {
+            MacroEngine::instance().trigger_macro_slot(static_cast<int>(b.vk), is_down);
+        }
     } else if (is_down) {
         if (b.type == BindType::Copy) send_chord(VK_CONTROL, 'C');
         else if (b.type == BindType::Paste) send_chord(VK_CONTROL, 'V');
