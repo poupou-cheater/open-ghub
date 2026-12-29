@@ -608,8 +608,11 @@ int VulkanGui::run() {
         std::snprintf(macro_name_buf, sizeof(macro_name_buf), "%s", macro_eng.macros()[0].name.c_str());
     }
     int macro_delay_ms = 50;
+    int macro_hold_ms = 20;
+    int macro_gap_ms = 20;
     bool macro_add_key_capturing = false;
-    bool open_macro_add_popup = false;
+    char macro_test_buf[256] = "";
+    std::string macro_bind_msg;
 
     OnboardDpiConfig dpi_cfg{};
     int dpi_view_mode = GetPrivateProfileIntA("GUI", "DpiViewMode", 0, ".\\config.ini"); // 0 = Slots, 1 = Single
@@ -1026,14 +1029,16 @@ int VulkanGui::run() {
                                 bind_sel_vk("Page Suivante", VK_BROWSER_FORWARD);
                             }
                             if (ImGui::CollapsingHeader("Macros")) {
-                                const char* mtype_short[] = { "1x", "Maintenir", "Bascule" };
+                                const char* mtype_short[] = { "1x", "Hold", "Toggle", "Seq" };
                                 const auto& mlist = macro_eng.macros();
                                 for (int mi = 0; mi < static_cast<int>(mlist.size()) && mi < 10; ++mi) {
                                     auto cur = remapper.get_binding(selected_btn);
                                     bool active = (cur.type == BindType::Macro && cur.vk == static_cast<uint16_t>(mi));
                                     char mlbl[96]{};
-                                    std::snprintf(mlbl, sizeof(mlbl), "%s [%s]", mlist[mi].name.c_str(), mtype_short[mlist[mi].type % 3]);
+                                    std::snprintf(mlbl, sizeof(mlbl), "%s [%s]", mlist[mi].name.c_str(), mtype_short[mlist[mi].type % 4]);
                                     if (ImGui::Selectable(mlbl, active)) {
+                                        auto bc = MacroEngine::compile_onboard_bytecode(mlist[mi]);
+                                        dev_.write_onboard_macro(static_cast<uint16_t>(0x0006 + mi), bc);
                                         remapper.set_binding(selected_btn, { BindType::Macro, static_cast<uint16_t>(mi) });
                                         apply_hw_binds();
                                         capturing_key = false;
@@ -1199,17 +1204,19 @@ int VulkanGui::run() {
                 ImGui::EndChild();
                 ImGui::PopStyleColor();
             } else if (active_tab == 1) {
-                // DEDICATED G HUB-STYLE MACROS TAB
+                // G HUB-STYLE HORIZONTAL CARD MACROS TAB
                 auto& mlist = macro_eng.macros();
                 if (selected_macro >= static_cast<int>(mlist.size())) selected_macro = 0;
 
-                // Left list: add macro + saved macros
+                const char* mtype_badges[] = { "1x", "Hold", "Toggle", "Seq" };
+
+                // Left sidebar: Macro list + 0x8100 status
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(theme.sidebarBg));
-                if (ImGui::BeginChild("MacroListSidebar", ImVec2(240.0f, 0), true)) {
-                    if (menu::ui::StyledButton("##add_macro_btn", "+ add macro", ImVec2(-1.0f, 34.0f), true)) {
+                if (ImGui::BeginChild("MacroListSidebar", ImVec2(220.0f, 0), true)) {
+                    if (menu::ui::StyledButton("##add_macro_btn", "+ Nouvelle Macro", ImVec2(-1.0f, 34.0f), true)) {
                         if (mlist.size() < MacroEngine::kMaxMacros) {
                             int nidx = static_cast<int>(mlist.size());
-                            mlist.push_back({ "Macro " + std::to_string(nidx + 1), 0, false, {} });
+                            mlist.push_back({ "Macro " + std::to_string(nidx + 1), 0, false, true, 50, {} });
                             selected_macro = nidx;
                             std::snprintf(macro_name_buf, sizeof(macro_name_buf), "%s", mlist[nidx].name.c_str());
                             macro_eng.sync_snapshot();
@@ -1217,14 +1224,44 @@ int VulkanGui::run() {
                         }
                     }
                     menu::ui::SubtleSeparator(6.0f);
-                    for (int mi = 0; mi < static_cast<int>(mlist.size()); ++mi) {
-                        char mb[32]{};
-                        std::snprintf(mb, sizeof(mb), "##mlist_%d", mi);
-                        if (menu::ui::StyledButton(mb, mlist[mi].name.c_str(), ImVec2(-1.0f, 30.0f), selected_macro == mi)) {
-                            selected_macro = mi;
-                            std::snprintf(macro_name_buf, sizeof(macro_name_buf), "%s", mlist[mi].name.c_str());
+
+                    float list_h = (std::max)(120.0f, ImGui::GetContentRegionAvail().y - 54.0f);
+                    if (ImGui::BeginChild("MacroListItems", ImVec2(0, list_h), false)) {
+                        int del_macro_idx = -1;
+                        for (int mi = 0; mi < static_cast<int>(mlist.size()); ++mi) {
+                            char mb[96]{};
+                            std::snprintf(mb, sizeof(mb), "%s [%s]##mlist_%d",
+                                mlist[mi].name.c_str(),
+                                mtype_badges[mlist[mi].type % 4], mi);
+                            float btn_w = (mlist.size() > 1) ? (ImGui::GetContentRegionAvail().x - 28.0f) : -1.0f;
+                            if (menu::ui::StyledButton(mb, mb, ImVec2(btn_w, 30.0f), selected_macro == mi)) {
+                                selected_macro = mi;
+                                std::snprintf(macro_name_buf, sizeof(macro_name_buf), "%s", mlist[mi].name.c_str());
+                            }
+                            if (mlist.size() > 1) {
+                                ImGui::SameLine(0.0f, 4.0f);
+                                char xmid[24]{};
+                                std::snprintf(xmid, sizeof(xmid), "X##mdel_%d", mi);
+                                if (menu::ui::StyledButton(xmid, "X", ImVec2(24.0f, 30.0f), false, true)) {
+                                    del_macro_idx = mi;
+                                }
+                            }
+                        }
+                        if (del_macro_idx >= 0 && mlist.size() > 1) {
+                            mlist.erase(mlist.begin() + del_macro_idx);
+                            if (selected_macro >= static_cast<int>(mlist.size())) {
+                                selected_macro = static_cast<int>(mlist.size()) - 1;
+                            }
+                            std::snprintf(macro_name_buf, sizeof(macro_name_buf), "%s", mlist[selected_macro].name.c_str());
+                            macro_eng.sync_snapshot();
+                            macro_eng.save(".\\macros.ini");
                         }
                     }
+                    ImGui::EndChild();
+
+                    menu::ui::SubtleSeparator(4.0f);
+                    ImGui::TextColored(ImVec4(0.23f, 0.82f, 0.44f, 1.0f), "Memoire Souris 0x8100");
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim), "Secteurs 0x06..0x0F");
                 }
                 ImGui::EndChild();
                 ImGui::PopStyleColor();
@@ -1234,26 +1271,138 @@ int VulkanGui::run() {
                 if (ImGui::BeginChild("MacroEditorCanvas", ImVec2(0, 0), true)) {
                     if (selected_macro >= 0 && selected_macro < static_cast<int>(mlist.size())) {
                         auto& cur_m = mlist[selected_macro];
-                        ImGui::SetNextItemWidth(200.0f);
-                        if (menu::ui::StyledInputText("##med_name", "Nom", macro_name_buf, sizeof(macro_name_buf))) {
+
+                        static const int kAssignUiIds[] = { -1, 9, 8, 6, 5, 7, 10, 3, 4, 2 };
+                        static const char* kAssignLabels[] = {
+                            "Aucun bouton", "G4 (Precedent)", "G5 (Suivant)",
+                            "G7", "G8", "G9 (Profil)", "SHIFT (Sniper)",
+                            "WL (Molette G)", "WR (Molette D)", "MMB (Clic Mol)"
+                        };
+
+                        // Row 1: Name + Mouse Button Assignment + Flash + Test + Clear
+                        ImGui::Text("Nom:");
+                        ImGui::SameLine(0.0f, 6.0f);
+                        ImGui::SetNextItemWidth(155.0f);
+                        if (ImGui::InputText("##med_name", macro_name_buf, sizeof(macro_name_buf))) {
                             cur_m.name = macro_name_buf;
                             macro_eng.sync_snapshot();
                             macro_eng.save(".\\macros.ini");
                         }
                         ImGui::SameLine(0.0f, 10.0f);
-                        const char* macro_types[] = { "Une fois (No Repeat)", "Maintenir (Hold)", "Bascule (Toggle)" };
-                        ImGui::SetNextItemWidth(175.0f);
-                        if (ImGui::Combo("##med_type", &cur_m.type, macro_types, 3)) {
+                        int cur_assign = 0;
+                        for (int ai = 1; ai < 10; ++ai) {
+                            auto b = remapper.get_binding(kAssignUiIds[ai]);
+                            if (b.type == BindType::Macro && b.vk == static_cast<uint16_t>(selected_macro)) {
+                                cur_assign = ai;
+                                break;
+                            }
+                        }
+                        ImGui::Text("Bouton:");
+                        ImGui::SameLine(0.0f, 6.0f);
+                        ImGui::SetNextItemWidth(145.0f);
+                        if (ImGui::Combo("##macro_assign_btn", &cur_assign, kAssignLabels, 10)) {
+                            for (int ai = 1; ai < 10; ++ai) {
+                                int uid = kAssignUiIds[ai];
+                                auto b = remapper.get_binding(uid);
+                                if (b.type == BindType::Macro && b.vk == static_cast<uint16_t>(selected_macro) && ai != cur_assign) {
+                                    remapper.set_binding(uid, { BindType::Default, 0 });
+                                    int hs = ButtonRemapper::ui_id_to_hw_slot(uid);
+                                    dev_.write_onboard_profile0_single_button(hs, remapper.encode_single_button(uid));
+                                }
+                            }
+                            if (cur_assign > 0) {
+                                int uid = kAssignUiIds[cur_assign];
+                                auto bc = MacroEngine::compile_onboard_bytecode(cur_m);
+                                bool m_ok = dev_.write_onboard_macro(static_cast<uint16_t>(0x0006 + selected_macro), bc);
+                                remapper.set_binding(uid, { BindType::Macro, static_cast<uint16_t>(selected_macro) });
+                                int hs = ButtonRemapper::ui_id_to_hw_slot(uid);
+                                bool ok = dev_.write_onboard_profile0_single_button(hs, remapper.encode_single_button(uid));
+                                remapper.save(".\\bindings.ini");
+                                macro_bind_msg = (m_ok && ok)
+                                    ? (std::string("Flashee -> ") + kAssignLabels[cur_assign])
+                                    : "Erreur flash 0x8100";
+                            } else {
+                                remapper.save(".\\bindings.ini");
+                                macro_bind_msg = "Assignation retiree.";
+                            }
+                        }
+                        ImGui::SameLine(0.0f, 10.0f);
+                        if (menu::ui::StyledButton("##macro_flash_btn", "Flasher Souris", ImVec2(115.0f, 28.0f), true)) {
+                            auto bc = MacroEngine::compile_onboard_bytecode(cur_m);
+                            bool fok = dev_.write_onboard_macro(static_cast<uint16_t>(0x0006 + selected_macro), bc);
+                            for (int ai = 1; ai < 10; ++ai) {
+                                int uid = kAssignUiIds[ai];
+                                auto b = remapper.get_binding(uid);
+                                if (b.type == BindType::Macro && b.vk == static_cast<uint16_t>(selected_macro)) {
+                                    int hs = ButtonRemapper::ui_id_to_hw_slot(uid);
+                                    dev_.write_onboard_profile0_single_button(hs, remapper.encode_single_button(uid));
+                                }
+                            }
+                            char fmsg[96]{};
+                            std::snprintf(fmsg, sizeof(fmsg), fok ? "Flash 0x%04X OK (%zu o)" : "Echec flash 0x%04X",
+                                0x0006 + selected_macro, bc.size());
+                            macro_bind_msg = fmsg;
+                        }
+                        ImGui::SameLine(0.0f, 6.0f);
+                        if (menu::ui::StyledButton("##macro_test_btn", "Tester", ImVec2(62.0f, 28.0f))) {
+                            macro_eng.sync_snapshot();
+                            macro_eng.test_macro(selected_macro);
+                        }
+                        ImGui::SameLine(0.0f, 6.0f);
+                        if (menu::ui::StyledButton("##macro_clr_ev", "Vider", ImVec2(58.0f, 28.0f), false, true)) {
+                            cur_m.events.clear();
                             macro_eng.sync_snapshot();
                             macro_eng.save(".\\macros.ini");
                         }
-                        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 210.0f);
-                        if (menu::ui::ToggleSwitch("##adv_del", "advanced delay / press hold", &cur_m.advanced_delay)) {
-                            macro_eng.sync_snapshot();
-                            macro_eng.save(".\\macros.ini");
-                        }
+
                         menu::ui::SubtleSeparator(6.0f);
 
+                        // Row 2: 4 Logitech Macro Mode Cards (No Repeat / Hold / Toggle / Sequence)
+                        const char* mode_cards[] = {
+                            "No Repeat (1x)",
+                            "Repeat While Holding",
+                            "Toggle (Bascule)",
+                            "Sequence (Hold->Rel)"
+                        };
+                        float card_w = (std::max)(110.0f, (ImGui::GetContentRegionAvail().x - 24.0f) * 0.25f);
+                        for (int mt = 0; mt < 4; ++mt) {
+                            if (mt > 0) ImGui::SameLine(0.0f, 8.0f);
+                            char mcid[32]{};
+                            std::snprintf(mcid, sizeof(mcid), "##mcard_%d", mt);
+                            if (menu::ui::StyledButton(mcid, mode_cards[mt], ImVec2(card_w, 36.0f), cur_m.type == mt)) {
+                                cur_m.type = mt;
+                                macro_eng.sync_snapshot();
+                                macro_eng.save(".\\macros.ini");
+                            }
+                        }
+
+                        menu::ui::SubtleSeparator(6.0f);
+
+                        // Row 3: G HUB Options (Use Standard Delays + ms | Show Key Down / Key Up | status)
+                        if (ImGui::Checkbox("Use Standard Delays", &cur_m.use_standard_delay)) {
+                            macro_eng.sync_snapshot();
+                            macro_eng.save(".\\macros.ini");
+                        }
+                        if (cur_m.use_standard_delay) {
+                            ImGui::SameLine(0.0f, 8.0f);
+                            ImGui::SetNextItemWidth(72.0f);
+                            if (ImGui::DragInt("##std_ms", &cur_m.standard_delay_ms, 1.0f, 1, 5000, "%d ms")) {
+                                cur_m.standard_delay_ms = std::clamp(cur_m.standard_delay_ms, 1, 5000);
+                                macro_eng.sync_snapshot();
+                                macro_eng.save(".\\macros.ini");
+                            }
+                        }
+                        ImGui::SameLine(0.0f, 18.0f);
+                        if (ImGui::Checkbox("Show Key Down / Key Up", &cur_m.advanced_delay)) {
+                            macro_eng.sync_snapshot();
+                            macro_eng.save(".\\macros.ini");
+                        }
+                        if (!macro_bind_msg.empty()) {
+                            ImGui::SameLine(0.0f, 14.0f);
+                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.accentHover), "%s", macro_bind_msg.c_str());
+                        }
+
+                        // Recording / Key-capture banner when active
                         if (macro_eng.is_recording()) {
                             auto rec = macro_eng.take_recorded_events();
                             if (!rec.empty()) {
@@ -1261,22 +1410,23 @@ int VulkanGui::run() {
                                 macro_eng.sync_snapshot();
                                 macro_eng.save(".\\macros.ini");
                             }
-                            if (menu::ui::StyledButton("##stop_rec", "STOP RECORDING (cliquez pour arreter)", ImVec2(320.0f, 34.0f), true, true)) {
+                            if (menu::ui::StyledButton("##stop_rec", "STOP ENREGISTREMENT (tapez vos touches puis cliquez ici)", ImVec2(-1.0f, 30.0f), true, true)) {
                                 macro_eng.stop_recording();
                             }
                         } else if (macro_add_key_capturing) {
-                            if (menu::ui::StyledButton("##cap_k_wait", "Appuyez sur une touche du clavier...", ImVec2(280.0f, 34.0f), true)) {
+                            if (menu::ui::StyledButton("##cap_k_wait", "Appuyez sur une touche du clavier (ESC annuler)...", ImVec2(-1.0f, 30.0f), true)) {
                                 macro_add_key_capturing = false;
                             }
                             for (int k = 8; k < 255; ++k) {
                                 if (k == VK_LBUTTON || k == VK_RBUTTON || k == VK_MBUTTON) continue;
                                 if (GetAsyncKeyState(k) & 0x8000) {
                                     if (k != VK_ESCAPE) {
+                                        int d_ms = cur_m.use_standard_delay ? cur_m.standard_delay_ms : macro_hold_ms;
                                         if (!cur_m.events.empty() && cur_m.events.back().kind != MacroEvent::Kind::Delay) {
-                                            cur_m.events.push_back({ MacroEvent::Kind::Delay, 0, 20 });
+                                            cur_m.events.push_back({ MacroEvent::Kind::Delay, 0, d_ms });
                                         }
                                         cur_m.events.push_back({ MacroEvent::Kind::KeyDown, static_cast<uint16_t>(k), 0 });
-                                        cur_m.events.push_back({ MacroEvent::Kind::Delay, 0, 20 });
+                                        cur_m.events.push_back({ MacroEvent::Kind::Delay, 0, d_ms });
                                         cur_m.events.push_back({ MacroEvent::Kind::KeyUp, static_cast<uint16_t>(k), 0 });
                                         macro_eng.sync_snapshot();
                                         macro_eng.save(".\\macros.ini");
@@ -1285,87 +1435,173 @@ int VulkanGui::run() {
                                     break;
                                 }
                             }
-                        } else {
-                            if (menu::ui::StyledButton("##macro_plus_btn", "+", ImVec2(38.0f, 34.0f), true)) {
-                                open_macro_add_popup = true;
-                            }
-                            ImGui::SameLine(0.0f, 10.0f);
-                            if (menu::ui::StyledButton("##macro_test_btn", "Tester Macro", ImVec2(120.0f, 34.0f))) {
-                                macro_eng.sync_snapshot();
-                                macro_eng.test_macro(selected_macro);
-                            }
-                            ImGui::SameLine(0.0f, 10.0f);
-                            if (menu::ui::StyledButton("##macro_clr_ev", "Vider", ImVec2(80.0f, 34.0f), false, true)) {
-                                cur_m.events.clear();
-                                macro_eng.sync_snapshot();
-                                macro_eng.save(".\\macros.ini");
-                            }
                         }
 
-                        if (open_macro_add_popup) {
-                            ImGui::OpenPopup("MacroAddPopup");
-                            open_macro_add_popup = false;
-                        }
-                        ImGui::SetNextWindowSize(ImVec2(220.0f, 155.0f), ImGuiCond_Always);
-                        if (ImGui::BeginPopup("MacroAddPopup")) {
-                            if (ImGui::Selectable("record")) {
-                                macro_eng.start_recording(selected_macro);
-                                ImGui::CloseCurrentPopup();
-                            }
-                            if (ImGui::Selectable("add key")) {
-                                macro_add_key_capturing = true;
-                                ImGui::CloseCurrentPopup();
-                            }
-                            ImGui::Separator();
-                            ImGui::SetNextItemWidth(90.0f);
-                            ImGui::InputInt("ms##pop_ms", &macro_delay_ms, 0, 0);
-                            if (macro_delay_ms < 5) macro_delay_ms = 5;
-                            if (macro_delay_ms > 5000) macro_delay_ms = 5000;
-                            if (ImGui::Selectable("add delay")) {
-                                cur_m.events.push_back({ MacroEvent::Kind::Delay, 0, macro_delay_ms });
-                                macro_eng.sync_snapshot();
-                                macro_eng.save(".\\macros.ini");
-                                ImGui::CloseCurrentPopup();
-                            }
-                            ImGui::EndPopup();
-                        }
+                        menu::ui::SubtleSeparator(6.0f);
 
-                        menu::ui::SubtleSeparator(8.0f);
-                        if (ImGui::BeginChild("MacroTimeline", ImVec2(0, 0), true)) {
-                            if (cur_m.events.empty()) {
-                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim),
-                                    "Cliquez sur '+' pour enregistrer (record), ajouter une touche (add key) ou un delai (add delay).\nAssignez ensuite cette macro a un bouton dans l'onglet 'souris'.");
-                            } else {
-                                int del_idx = -1;
-                                for (size_t i = 0; i < cur_m.events.size(); ++i) {
-                                    const auto& ev = cur_m.events[i];
-                                    if (!cur_m.advanced_delay && ev.kind == MacroEvent::Kind::Delay) continue;
-                                    if (!cur_m.advanced_delay && ev.kind == MacroEvent::Kind::KeyUp) continue;
+                        // Row 4: Horizontal Wrapping Card Timeline (G HUB style)
+                        float tl_h = (std::max)(150.0f, ImGui::GetContentRegionAvail().y - 48.0f);
+                        if (ImGui::BeginChild("MacroTimeline", ImVec2(0, tl_h), true)) {
+                            const float avail_x = ImGui::GetContentRegionAvail().x;
+                            float cur_x = 0.0f;
+                            int del_idx = -1;
+                            int drag_src = -1, drag_dst = -1;
 
-                                    char rlbl[96]{};
-                                    if (ev.kind == MacroEvent::Kind::Delay) {
-                                        std::snprintf(rlbl, sizeof(rlbl), "[Delai] %d ms", ev.delay_ms);
-                                    } else if (cur_m.advanced_delay) {
-                                        std::snprintf(rlbl, sizeof(rlbl), "[%s] %s",
-                                            ev.kind == MacroEvent::Kind::KeyDown ? "DOWN" : "UP  ",
-                                            ButtonRemapper::vk_name(ev.vk).c_str());
-                                    } else {
-                                        std::snprintf(rlbl, sizeof(rlbl), "[Touche] %s", ButtonRemapper::vk_name(ev.vk).c_str());
-                                    }
-                                    ImGui::Text("%s", rlbl);
-                                    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 36.0f);
-                                    char xid[24]{};
-                                    std::snprintf(xid, sizeof(xid), "X##evd_%zu", i);
-                                    if (ImGui::SmallButton(xid)) del_idx = static_cast<int>(i);
+                            auto place_next = [&](float item_w) {
+                                if (cur_x > 0.0f && (cur_x + item_w) <= avail_x) {
+                                    ImGui::SameLine(0.0f, 6.0f);
+                                    cur_x += 6.0f + item_w;
+                                } else {
+                                    cur_x = item_w;
                                 }
-                                if (del_idx >= 0) {
-                                    cur_m.events.erase(cur_m.events.begin() + del_idx);
+                            };
+
+                            for (size_t i = 0; i < cur_m.events.size(); ++i) {
+                                auto& ev = cur_m.events[i];
+                                if (ev.kind == MacroEvent::Kind::Delay) {
+                                    if (cur_m.use_standard_delay && !cur_m.advanced_delay) continue;
+                                    place_next(62.0f);
+                                    ImGui::PushID(static_cast<int>(i));
+                                    ImGui::SetNextItemWidth(62.0f);
+                                    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+                                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 13.0f));
+                                    if (ImGui::DragInt("##d_pill", &ev.delay_ms, 1.0f, 1, 5000, "%d ms")) {
+                                        ev.delay_ms = std::clamp(ev.delay_ms, 1, 5000);
+                                        cur_m.use_standard_delay = false;
+                                        macro_eng.sync_snapshot();
+                                        macro_eng.save(".\\macros.ini");
+                                    }
+                                    if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                                        del_idx = static_cast<int>(i);
+                                    }
+                                    ImGui::PopStyleVar(2);
+                                    ImGui::PopID();
+                                    continue;
+                                }
+
+                                if (!cur_m.advanced_delay && ev.kind == MacroEvent::Kind::KeyUp) continue;
+
+                                std::string kname = (ev.vk == VK_LBUTTON) ? "Clic G"
+                                                  : (ev.vk == VK_RBUTTON) ? "Clic D"
+                                                  : (ev.vk == VK_MBUTTON) ? "Clic M"
+                                                  : ButtonRemapper::vk_name(ev.vk);
+                                std::string card_lbl = kname;
+                                if (cur_m.advanced_delay) {
+                                    card_lbl += (ev.kind == MacroEvent::Kind::KeyDown) ? " v" : " ^";
+                                }
+                                float cw = (std::max)(64.0f, ImGui::CalcTextSize(card_lbl.c_str()).x + 22.0f);
+                                place_next(cw);
+
+                                ImGui::PushID(static_cast<int>(i));
+                                ImVec4 bg = (ev.kind == MacroEvent::Kind::KeyUp && cur_m.advanced_delay)
+                                    ? ImVec4(0.16f, 0.17f, 0.23f, 1.0f)
+                                    : ImVec4(0.22f, 0.23f, 0.30f, 1.0f);
+                                ImGui::PushStyleColor(ImGuiCol_Button, bg);
+                                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.30f, 0.32f, 0.42f, 1.0f));
+                                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+                                ImGui::Button(card_lbl.c_str(), ImVec2(cw, 44.0f));
+                                ImGui::PopStyleVar();
+                                ImGui::PopStyleColor(2);
+
+                                if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                                    del_idx = static_cast<int>(i);
+                                }
+                                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_None)) {
+                                    int src_idx = static_cast<int>(i);
+                                    ImGui::SetDragDropPayload("MACRO_EV", &src_idx, sizeof(int));
+                                    ImGui::Text("%s", card_lbl.c_str());
+                                    ImGui::EndDragDropSource();
+                                }
+                                if (ImGui::BeginDragDropTarget()) {
+                                    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("MACRO_EV")) {
+                                        drag_src = *static_cast<const int*>(payload->Data);
+                                        drag_dst = static_cast<int>(i);
+                                    }
+                                    ImGui::EndDragDropTarget();
+                                }
+                                ImGui::PopID();
+                            }
+
+                            // '+' square card at the end of the flow
+                            place_next(44.0f);
+                            if (menu::ui::StyledButton("##macro_plus_card", "+", ImVec2(44.0f, 44.0f), true)) {
+                                ImGui::OpenPopup("MacroPlusCardPopup");
+                            }
+                            if (ImGui::BeginPopup("MacroPlusCardPopup")) {
+                                if (ImGui::Selectable("Enregistrer (Record)")) {
+                                    cur_m.use_standard_delay = false;
                                     macro_eng.sync_snapshot();
                                     macro_eng.save(".\\macros.ini");
+                                    macro_eng.start_recording(selected_macro);
+                                    ImGui::CloseCurrentPopup();
                                 }
+                                if (ImGui::Selectable("+ Touche clavier")) {
+                                    macro_add_key_capturing = true;
+                                    ImGui::CloseCurrentPopup();
+                                }
+                                ImGui::Separator();
+                                auto add_mouse_click = [&](uint16_t vk) {
+                                    int d_ms = cur_m.use_standard_delay ? cur_m.standard_delay_ms : macro_hold_ms;
+                                    if (!cur_m.events.empty() && cur_m.events.back().kind != MacroEvent::Kind::Delay) {
+                                        cur_m.events.push_back({ MacroEvent::Kind::Delay, 0, d_ms });
+                                    }
+                                    cur_m.events.push_back({ MacroEvent::Kind::KeyDown, vk, 0 });
+                                    cur_m.events.push_back({ MacroEvent::Kind::Delay, 0, d_ms });
+                                    cur_m.events.push_back({ MacroEvent::Kind::KeyUp, vk, 0 });
+                                    macro_eng.sync_snapshot();
+                                    macro_eng.save(".\\macros.ini");
+                                    ImGui::CloseCurrentPopup();
+                                };
+                                if (ImGui::Selectable("+ Clic Gauche")) add_mouse_click(VK_LBUTTON);
+                                if (ImGui::Selectable("+ Clic Droit"))  add_mouse_click(VK_RBUTTON);
+                                if (ImGui::Selectable("+ Clic Milieu")) add_mouse_click(VK_MBUTTON);
+                                ImGui::Separator();
+                                if (ImGui::Selectable("+ Delai (50 ms)")) {
+                                    cur_m.use_standard_delay = false;
+                                    cur_m.events.push_back({ MacroEvent::Kind::Delay, 0, 50 });
+                                    macro_eng.sync_snapshot();
+                                    macro_eng.save(".\\macros.ini");
+                                    ImGui::CloseCurrentPopup();
+                                }
+                                ImGui::EndPopup();
+                            }
+
+                            ImGui::Spacing();
+                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textDim),
+                                "Glisser-deposer pour deplacer une carte | Glisser sur ms pour ajuster un delai | Clic droit pour supprimer");
+
+                            if (drag_src >= 0 && drag_dst >= 0 && drag_src != drag_dst &&
+                                drag_src < static_cast<int>(cur_m.events.size()) &&
+                                drag_dst < static_cast<int>(cur_m.events.size())) {
+                                auto item = cur_m.events[drag_src];
+                                cur_m.events.erase(cur_m.events.begin() + drag_src);
+                                cur_m.events.insert(cur_m.events.begin() + drag_dst, item);
+                                macro_eng.sync_snapshot();
+                                macro_eng.save(".\\macros.ini");
+                            } else if (del_idx >= 0) {
+                                if (!cur_m.advanced_delay && cur_m.events[del_idx].kind == MacroEvent::Kind::KeyDown) {
+                                    uint16_t target_vk = cur_m.events[del_idx].vk;
+                                    size_t end_erase = static_cast<size_t>(del_idx) + 1;
+                                    if (end_erase < cur_m.events.size() && cur_m.events[end_erase].kind == MacroEvent::Kind::Delay) ++end_erase;
+                                    if (end_erase < cur_m.events.size() && cur_m.events[end_erase].kind == MacroEvent::Kind::KeyUp && cur_m.events[end_erase].vk == target_vk) ++end_erase;
+                                    cur_m.events.erase(cur_m.events.begin() + del_idx, cur_m.events.begin() + end_erase);
+                                } else {
+                                    cur_m.events.erase(cur_m.events.begin() + del_idx);
+                                }
+                                macro_eng.sync_snapshot();
+                                macro_eng.save(".\\macros.ini");
                             }
                         }
                         ImGui::EndChild();
+
+                        // Row 5: Built-in live test box
+                        menu::ui::SubtleSeparator(6.0f);
+                        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 86.0f);
+                        ImGui::InputTextWithHint("##macro_test_box", "Zone de test : cliquez ici puis appuyez sur votre bouton souris...", macro_test_buf, sizeof(macro_test_buf));
+                        ImGui::SameLine(0.0f, 6.0f);
+                        if (menu::ui::StyledButton("##macro_test_clr", "Effacer", ImVec2(80.0f, 26.0f))) {
+                            macro_test_buf[0] = '\0';
+                        }
                     }
                 }
                 ImGui::EndChild();

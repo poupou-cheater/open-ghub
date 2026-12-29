@@ -26,8 +26,10 @@ struct MacroEvent {
 
 struct MacroDef {
     std::string name = "Macro 1";
-    int type = 0; // 0 = Une fois (No Repeat), 1 = Maintenir (Hold), 2 = Bascule (Toggle)
-    bool advanced_delay = false;
+    int type = 0; // 0 = No Repeat, 1 = Repeat While Holding, 2 = Toggle, 3 = Sequence
+    bool advanced_delay = false; // Show Key Down / Key Up
+    bool use_standard_delay = true;
+    int standard_delay_ms = 50;
     std::vector<MacroEvent> events;
 };
 
@@ -53,8 +55,11 @@ public:
     bool is_recording() const { return recording_.load(); }
     std::vector<MacroEvent> take_recorded_events();
     void test_macro(int slot);
+    bool is_hook_installed() const { return hook_ != nullptr; }
+    std::string last_trigger_status() const;
 
     static void play(const std::vector<MacroStep>& steps);
+    static std::vector<uint8_t> compile_onboard_bytecode(const MacroDef& m);
 
 private:
     MacroEngine() = default;
@@ -79,9 +84,11 @@ private:
     bool key_held_[kMaxMacros]{};
 
     std::atomic<bool> recording_{ false };
+    bool rec_has_first_key_ = false;
     int record_target_idx_ = -1;
     uint64_t last_rec_tick_ = 0;
     std::vector<MacroEvent> recorded_;
+    std::string last_status_ = "En attente (appuyez sur un bouton assigne)";
 };
 
 } // namespace om

@@ -1,4 +1,5 @@
 #include "features/macro_engine.hpp"
+#include "features/button_remapper.hpp"
 #include "utils/logger.hpp"
 #include <windows.h>
 #include <algorithm>
@@ -21,6 +22,14 @@ static bool is_extended_vk(uint16_t vk) {
 
 static void send_macro_key(uint16_t vk, bool down) {
     INPUT in{};
+    if (vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON) {
+        in.type = INPUT_MOUSE;
+        if (vk == VK_LBUTTON) in.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
+        else if (vk == VK_RBUTTON) in.mi.dwFlags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
+        else in.mi.dwFlags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
+        SendInput(1, &in, sizeof(INPUT));
+        return;
+    }
     in.type = INPUT_KEYBOARD;
     in.ki.wVk = vk;
     in.ki.wScan = static_cast<WORD>(MapVirtualKeyA(vk, MAPVK_VK_TO_VSC));
@@ -47,6 +56,48 @@ void MacroEngine::play(const std::vector<MacroStep>& steps) {
         }
         send_macro_key(s.vk, s.type == MacroStepType::KeyDown);
     }
+}
+
+std::vector<uint8_t> MacroEngine::compile_onboard_bytecode(const MacroDef& m) {
+    std::vector<uint8_t> out;
+    size_t last_release_pos = std::string::npos;
+    for (const auto& ev : m.events) {
+        if (ev.kind == MacroEvent::Kind::Delay) {
+            int d_ms = m.use_standard_delay ? m.standard_delay_ms : ev.delay_ms;
+            uint16_t ms = static_cast<uint16_t>(std::clamp(d_ms, 1, 65535));
+            out.push_back(0x40); // HIDPP20_MACRO_DELAY (3 bytes)
+            out.push_back(static_cast<uint8_t>((ms >> 8) & 0xFF));
+            out.push_back(static_cast<uint8_t>(ms & 0xFF));
+        } else {
+            const bool is_down = (ev.kind == MacroEvent::Kind::KeyDown);
+            if (!is_down) last_release_pos = out.size();
+            if (ev.vk == VK_LBUTTON || ev.vk == VK_RBUTTON || ev.vk == VK_MBUTTON) {
+                uint8_t mask = (ev.vk == VK_LBUTTON) ? 0x01 : (ev.vk == VK_RBUTTON) ? 0x02 : 0x04;
+                out.push_back(is_down ? 0x41 : 0x42); // HIDPP20_MACRO_BUTTON_DOWN / UP (3 bytes)
+                out.push_back(0x00);
+                out.push_back(mask);
+            } else {
+                uint8_t usage = ButtonRemapper::vk_to_hid(ev.vk);
+                if (usage != 0) {
+                    out.push_back(is_down ? 0x43 : 0x44); // HIDPP20_MACRO_KEY_PRESS / RELEASE (3 bytes)
+                    out.push_back(0x00); // modifier
+                    out.push_back(usage);
+                }
+            }
+        }
+    }
+    if (m.type == 1 || m.type == 2) {
+        if (m.events.empty() || m.events.back().kind != MacroEvent::Kind::Delay) {
+            uint16_t tail_ms = static_cast<uint16_t>(std::clamp(m.use_standard_delay ? m.standard_delay_ms : 1, 1, 65535));
+            out.push_back(0x40); // Ensure >=1ms delay before loop repeat to prevent USB/HID flood
+            out.push_back(static_cast<uint8_t>((tail_ms >> 8) & 0xFF));
+            out.push_back(static_cast<uint8_t>(tail_ms & 0xFF));
+        }
+        out.push_back(m.type == 1 ? 0x02 : 0x03); // 0x02 = Repeat While Holding, 0x03 = Toggle
+    } else if (m.type == 3 && last_release_pos != std::string::npos) {
+        out.insert(out.begin() + static_cast<std::ptrdiff_t>(last_release_pos), 0x01); // HIDPP20_MACRO_WAIT_FOR_RELEASE (Sequence)
+    }
+    return out;
 }
 
 void MacroEngine::install_hook() {
@@ -106,6 +157,8 @@ void MacroEngine::load(const std::string& path) {
         m.name = nbuf;
         m.type = GetPrivateProfileIntA(sec.c_str(), "Type", 0, p.c_str());
         m.advanced_delay = GetPrivateProfileIntA(sec.c_str(), "AdvDelay", 0, p.c_str()) != 0;
+        m.use_standard_delay = GetPrivateProfileIntA(sec.c_str(), "StdDelay", 1, p.c_str()) != 0;
+        m.standard_delay_ms = std::clamp(static_cast<int>(GetPrivateProfileIntA(sec.c_str(), "StdDelayMs", 50, p.c_str())), 1, 5000);
 
         int ecnt = GetPrivateProfileIntA(sec.c_str(), "Events", -1, p.c_str());
         if (ecnt >= 0) {
@@ -152,6 +205,8 @@ void MacroEngine::save(const std::string& path) const {
         WritePrivateProfileStringA(sec.c_str(), "Name", macros_[i].name.c_str(), p.c_str());
         WritePrivateProfileStringA(sec.c_str(), "Type", std::to_string(macros_[i].type).c_str(), p.c_str());
         WritePrivateProfileStringA(sec.c_str(), "AdvDelay", macros_[i].advanced_delay ? "1" : "0", p.c_str());
+        WritePrivateProfileStringA(sec.c_str(), "StdDelay", macros_[i].use_standard_delay ? "1" : "0", p.c_str());
+        WritePrivateProfileStringA(sec.c_str(), "StdDelayMs", std::to_string(macros_[i].standard_delay_ms).c_str(), p.c_str());
         WritePrivateProfileStringA(sec.c_str(), "Events", std::to_string(macros_[i].events.size()).c_str(), p.c_str());
         for (size_t e = 0; e < macros_[i].events.size(); ++e) {
             std::string k = "E" + std::to_string(e);
@@ -166,6 +221,7 @@ void MacroEngine::save(const std::string& path) const {
 void MacroEngine::start_recording(int macro_idx) {
     std::lock_guard<std::mutex> lk(mtx_);
     recorded_.clear();
+    rec_has_first_key_ = false;
     record_target_idx_ = macro_idx;
     last_rec_tick_ = GetTickCount64();
     recording_.store(true);
@@ -182,11 +238,23 @@ std::vector<MacroEvent> MacroEngine::take_recorded_events() {
     return out;
 }
 
+std::string MacroEngine::last_trigger_status() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    return last_status_;
+}
+
 void MacroEngine::test_macro(int slot) {
     if (slot < 0 || slot >= kMaxMacros) return;
-    run_gen_.fetch_add(1);
-    active_type_.store(0);
-    active_slot_.store(slot);
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        last_status_ = "Test manuel -> Macro " + std::to_string(slot + 1);
+    }
+    {
+        std::lock_guard<std::mutex> lk(work_mtx_);
+        run_gen_.fetch_add(1);
+        active_type_.store(0);
+        active_slot_.store(slot);
+    }
     work_cv_.notify_one();
     Logger::info("Macro", "Test playback triggered for slot " + std::to_string(slot));
 }
@@ -204,9 +272,12 @@ void MacroEngine::trigger_slot(int slot, bool is_down) {
     if (mtype == 0) { // Une fois (No Repeat)
         if (is_down && !key_held_[slot]) {
             key_held_[slot] = true;
-            run_gen_.fetch_add(1);
-            active_type_.store(0);
-            active_slot_.store(slot);
+            {
+                std::lock_guard<std::mutex> lk(work_mtx_);
+                run_gen_.fetch_add(1);
+                active_type_.store(0);
+                active_slot_.store(slot);
+            }
             work_cv_.notify_one();
         } else if (!is_down) {
             key_held_[slot] = false;
@@ -214,12 +285,16 @@ void MacroEngine::trigger_slot(int slot, bool is_down) {
     } else if (mtype == 1) { // Maintenir (Hold)
         if (is_down && !key_held_[slot]) {
             key_held_[slot] = true;
-            run_gen_.fetch_add(1);
-            active_type_.store(1);
-            active_slot_.store(slot);
+            {
+                std::lock_guard<std::mutex> lk(work_mtx_);
+                run_gen_.fetch_add(1);
+                active_type_.store(1);
+                active_slot_.store(slot);
+            }
             work_cv_.notify_one();
         } else if (!is_down) {
             key_held_[slot] = false;
+            std::lock_guard<std::mutex> lk(work_mtx_);
             if (active_slot_.load() == slot) {
                 run_gen_.fetch_add(1);
                 active_slot_.store(-1);
@@ -228,15 +303,20 @@ void MacroEngine::trigger_slot(int slot, bool is_down) {
     } else if (mtype == 2) { // Bascule (Toggle)
         if (is_down && !key_held_[slot]) {
             key_held_[slot] = true;
-            if (active_slot_.load() == slot) {
-                run_gen_.fetch_add(1);
-                active_slot_.store(-1);
-            } else {
-                run_gen_.fetch_add(1);
-                active_type_.store(2);
-                active_slot_.store(slot);
-                work_cv_.notify_one();
+            bool started = false;
+            {
+                std::lock_guard<std::mutex> lk(work_mtx_);
+                if (active_slot_.load() == slot) {
+                    run_gen_.fetch_add(1);
+                    active_slot_.store(-1);
+                } else {
+                    run_gen_.fetch_add(1);
+                    active_type_.store(2);
+                    active_slot_.store(slot);
+                    started = true;
+                }
             }
+            if (started) work_cv_.notify_one();
         } else if (!is_down) {
             key_held_[slot] = false;
         }
@@ -310,27 +390,14 @@ long long __stdcall MacroEngine::ll_keyboard_proc(int nCode, unsigned long long 
                     std::lock_guard<std::mutex> lk(eng.mtx_);
                     uint64_t now = GetTickCount64();
                     int dt = static_cast<int>(now - eng.last_rec_tick_);
-                    if (!eng.recorded_.empty() && dt >= 5) {
+                    if (eng.rec_has_first_key_ && dt >= 5) {
                         eng.recorded_.push_back({ MacroEvent::Kind::Delay, 0, (std::min)(dt, 5000) });
                     }
+                    eng.rec_has_first_key_ = true;
                     eng.last_rec_tick_ = now;
                     eng.recorded_.push_back({ is_down ? MacroEvent::Kind::KeyDown : MacroEvent::Kind::KeyUp, vk, 0 });
                 }
                 return CallNextHookEx(nullptr, nCode, wParam, lParam);
-            }
-
-            if (vk >= VK_F13 && vk <= VK_F22 && (is_down || is_up)) {
-                int slot = static_cast<int>(vk - VK_F13);
-                bool has_macro = false;
-                {
-                    std::lock_guard<std::mutex> lk(eng.mtx_);
-                    has_macro = (slot < static_cast<int>(eng.snapshot_.size()) && !eng.snapshot_[slot].events.empty());
-                }
-                if (has_macro) {
-                    Logger::info("Macro", "Hook intercepted F" + std::to_string(13 + slot) + (is_down ? " DOWN" : " UP"));
-                    eng.trigger_slot(slot, is_down);
-                    return 1; // Block F13..F22 from reaching apps
-                }
             }
         }
     }

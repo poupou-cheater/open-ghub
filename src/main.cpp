@@ -19,6 +19,7 @@ int main(int argc, char** argv) {
     bool reset_lmb = false;
     bool factory_reset = false;
     bool test_dpi_onboard = false;
+    bool test_macro_hw = false;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--probe") {
             probe_only = true;
@@ -34,10 +35,12 @@ int main(int argc, char** argv) {
             factory_reset = true;
         } else if (std::string(argv[i]) == "--test-dpi-onboard") {
             test_dpi_onboard = true;
+        } else if (std::string(argv[i]) == "--test-macro-hw") {
+            test_macro_hw = true;
         }
     }
 
-    const bool cli_mode = (probe_only || test_hw || dump_profile || test_bind_hw || reset_lmb || factory_reset || test_dpi_onboard);
+    const bool cli_mode = (probe_only || test_hw || dump_profile || test_bind_hw || reset_lmb || factory_reset || test_dpi_onboard || test_macro_hw);
     HANDLE single_mtx = nullptr;
     if (!cli_mode) {
         single_mtx = CreateMutexA(nullptr, TRUE, "Local\\OpenMouseSingleInstance");
@@ -231,6 +234,49 @@ int main(int argc, char** argv) {
         std::cout << "\nRestored: dpi=" << (rest_dpi ? std::to_string(*rest_dpi) : "N/A") << std::endl;
         std::cout << (all_pass ? "=== ALL PASS ===" : "=== SOME FAILED ===") << std::endl;
         return all_pass ? 0 : 7;
+    }
+
+    if (test_macro_hw) {
+        std::cout << "=== Hardware 0x8100 Macro Sector 0x0006 Test ===" << std::endl;
+        uint8_t fmt = 0, bc = 0; uint16_t ssz = 255;
+        if (!mouse.get_onboard_desc(fmt, bc, ssz) || ssz < 32) {
+            std::cerr << "Failed to read 0x8100 descriptor" << std::endl;
+            return 8;
+        }
+        // Save original sector 0x0006
+        auto orig_m6 = mouse.read_onboard_sector(0x0006, ssz);
+        // Write clean 1-key macro: A down (43 00 04), 20ms delay (40 00 14), A up (44 00 04)
+        std::vector<uint8_t> bc_test = { 0x43, 0x00, 0x04, 0x40, 0x00, 0x14, 0x44, 0x00, 0x04 };
+        bool w_ok = mouse.write_onboard_macro(0x0006, bc_test);
+        auto rb = mouse.read_onboard_sector(0x0006, ssz);
+        bool bytes_ok = (rb.size() == ssz &&
+            rb[0] == 0x43 && rb[1] == 0x00 && rb[2] == 0x04 &&
+            rb[3] == 0x40 && rb[4] == 0x00 && rb[5] == 0x14 &&
+            rb[6] == 0x44 && rb[7] == 0x00 && rb[8] == 0x04 && rb[9] == 0xFF);
+        uint16_t calc_crc = (rb.size() == ssz) ? om::crc16_ccitt(rb.data(), ssz - 2) : 0;
+        uint16_t stor_crc = (rb.size() == ssz) ? static_cast<uint16_t>((rb[ssz - 2] << 8) | rb[ssz - 1]) : 1;
+        bool crc_ok = (calc_crc == stor_crc);
+
+        auto prof = mouse.read_onboard_sector(0x0001, ssz);
+        std::cout << "Write sector 0x0006: ok=" << w_ok << " bytes_match=" << bytes_ok
+                  << " crc=" << (crc_ok ? "[MATCH]" : "[MISMATCH]") << std::endl;
+        if (prof.size() == ssz) {
+            std::cout << "Sector 0x0001 slot 6 (0x38..0x3B): " << std::hex
+                      << std::setw(2) << std::setfill('0') << (int)prof[0x38] << " "
+                      << std::setw(2) << (int)prof[0x39] << " "
+                      << std::setw(2) << (int)prof[0x3A] << " "
+                      << std::setw(2) << (int)prof[0x3B] << std::dec << std::endl;
+        }
+        // Restore original sector 0x0006 if valid
+        if (orig_m6.size() == ssz) {
+            mouse.write_onboard_sector(0x0006, orig_m6);
+            mouse.set_onboard_mode(false);
+            mouse.set_onboard_mode(true);
+            mouse.set_active_onboard_profile(1);
+        }
+        bool pass = (w_ok && bytes_ok && crc_ok);
+        std::cout << (pass ? "=== MACRO HW PASS ===" : "=== MACRO HW FAIL ===") << std::endl;
+        return pass ? 0 : 8;
     }
 
     if (probe_only) {

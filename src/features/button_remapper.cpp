@@ -345,7 +345,7 @@ std::array<std::array<uint8_t, 4>, 11> ButtonRemapper::build_hw_button_table() c
         case BindType::ShowDesktop: tbl[slot] = { 0x80, 0x02, 0x08, vk_to_hid('D') }; break;
         case BindType::DpiUp:       tbl[slot] = { 0x90, 0x04, 0x00, 0x00 }; break;
         case BindType::DpiDown:     tbl[slot] = { 0x90, 0x03, 0x00, 0x00 }; break;
-        case BindType::Macro:       tbl[slot] = { 0x80, 0x02, 0x00, static_cast<uint8_t>(0x68 + (b.vk % 10)) }; break; // F13..F22 -> MacroEngine hook
+        case BindType::Macro:       tbl[slot] = { 0x00, static_cast<uint8_t>(0x06 + (b.vk % 10)), 0x00, 0x00 }; break; // Native 0x8100 macro sector 0x0006..0x000F
         case BindType::Key: {
             uint16_t cons = 0;
             if (b.vk == VK_MEDIA_PLAY_PAUSE) cons = 0x00CD;

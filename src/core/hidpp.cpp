@@ -862,9 +862,9 @@ bool HidppDevice::write_onboard_macro(uint16_t sector, const std::vector<uint8_t
     buf[buf.size() - 1] = static_cast<uint8_t>(crc & 0xFF);
 
     if (!write_onboard_sector(sector, buf)) return false;
-    if (get_onboard_mode().value_or(false)) {
-        set_active_onboard_profile(1);
-    }
+    set_onboard_mode(false);
+    set_onboard_mode(true);
+    set_active_onboard_profile(1);
     std::ostringstream ss;
     ss << "Onboard macro written to sector 0x" << std::hex << sector << std::dec << " (" << copy_len << " bytes)";
     Logger::info("HID++", ss.str());
